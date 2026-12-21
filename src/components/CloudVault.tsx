@@ -634,7 +634,8 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
   }
 
   async function deleteFile(item: DecryptedItem) {
-    if (!session || !isFileMetadata(item.metadata)) return
+    if (!session || !cloudKey || !isFileMetadata(item.metadata)) return
+    const key = cloudKey
     if (item.record.status !== 'deleting'
       && !window.confirm(`Permanently delete "${item.metadata.name}" from cloud storage?`)) return
     setBusy(true)
@@ -645,7 +646,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
     } catch (cause) {
       const deletionError = errorMessage(cause, 'Could not delete the cloud file')
       try {
-        setItems(await loadItems(session.access_token, session.user.id, cloudKey))
+        setItems(await loadItems(session.access_token, session.user.id, key))
         setError(deletionError)
       } catch (refreshCause) {
         setError(`${deletionError}. Could not refresh the pending deletion state: ${errorMessage(refreshCause, 'refresh failed')}`)
