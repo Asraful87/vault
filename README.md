@@ -132,3 +132,6 @@ npm test
 - The cloud migration is additive and uses separate `cloud_vault_*` tables; the remote migration history still needs to be inspected before applying it.
 - Supabase Auth performs authentication and password hashing; the application does not implement a custom password protocol.
 - Keep R2 private and bind it only to the Pages Function. Cloud tests use mocks and do not establish live service configuration or deployment readiness.
+
+
+my name is Ashraful
