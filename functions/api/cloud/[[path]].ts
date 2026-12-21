@@ -1,0 +1,623 @@
+interface R2ObjectBody {
+  body: ReadableStream<Uint8Array> | null
+}
+
+interface R2Bucket {
+  put(key: string, value: ArrayBuffer): Promise<unknown>
+  get(key: string): Promise<R2ObjectBody | null>
+  delete(keys: string | string[]): Promise<void>
+}
+
+interface CloudEnv {
+  VAULT_BUCKET: R2Bucket
+  SUPABASE_URL: string
+  SUPABASE_PUBLISHABLE_KEY: string
+  VAULT_OWNER_ID: string
+}
+
+interface AuthenticatedUser {
+  id: string
+  accessToken: string
+}
+
+interface ChunkRow {
+  object_key: string
+  ciphertext_bytes: number
+  ciphertext_sha256: string
+  chunk_index: number
+}
+
+interface ItemRow {
+  id: string
+  item_kind: 'file' | 'folder'
+  status: 'uploading' | 'complete' | 'deleting'
+  chunk_count: number
+  chunk_size: number
+  data_length: number | string
+}
+
+class HttpError extends Error {
+  readonly status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+const CHUNK_SIZE = 4 * 1024 * 1024
+const MAX_METADATA_LENGTH = 512 * 1024
+const MAX_CHUNKS = 1024
+const RATE_LIMIT_WINDOW_MS = 60_000
+const RATE_LIMIT_REQUESTS = 1200
+const RATE_LIMIT_MAX_KEYS = 4096
+const rateLimitWindows = new Map<string, { count: number; resetAt: number }>()
+
+function consumeRateLimit(key: string): boolean {
+  const now = Date.now()
+  const current = rateLimitWindows.get(key)
+  if (current && current.resetAt > now) {
+    if (current.count >= RATE_LIMIT_REQUESTS) return false
+    current.count += 1
+    return true
+  }
+  if (current) rateLimitWindows.delete(key)
+  if (rateLimitWindows.size >= RATE_LIMIT_MAX_KEYS) {
+    for (const [candidate, window] of rateLimitWindows) {
+      if (window.resetAt <= now) rateLimitWindows.delete(candidate)
+    }
+    if (rateLimitWindows.size >= RATE_LIMIT_MAX_KEYS) return false
+  }
+  rateLimitWindows.set(key, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS })
+  return true
+}
+
+function responseJson(value: unknown, status = 200): Response {
+  return Response.json(value, {
+    status,
+    headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
+  })
+}
+
+function assertUuid(value: string | undefined): string {
+  if (!value || !UUID_PATTERN.test(value)) throw new HttpError(400, 'Invalid item identifier')
+  return value
+}
+
+function assertBase64(value: unknown, expectedBytes?: number): string {
+  if (typeof value !== 'string' || value.length > MAX_METADATA_LENGTH) {
+    throw new HttpError(400, 'Encrypted data is invalid')
+  }
+  let decoded: Uint8Array
+  try {
+    decoded = Uint8Array.from(atob(value), (character) => character.charCodeAt(0))
+  } catch {
+    throw new HttpError(400, 'Encrypted data is invalid')
+  }
+  if (expectedBytes !== undefined && decoded.byteLength !== expectedBytes) {
+    throw new HttpError(400, 'Encrypted data is invalid')
+  }
+  return value
+}
+
+async function readJson(request: Request): Promise<Record<string, unknown>> {
+  const contentLength = Number(request.headers.get('Content-Length') ?? 0)
+  if (contentLength > MAX_METADATA_LENGTH) throw new HttpError(413, 'Request is too large')
+  const text = await request.text()
+  if (text.length > MAX_METADATA_LENGTH) throw new HttpError(413, 'Request is too large')
+  try {
+    const body: unknown = JSON.parse(text)
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error()
+    return body as Record<string, unknown>
+  } catch {
+    throw new HttpError(400, 'Request body must be valid JSON')
+  }
+}
+
+async function readLimitedBody(request: Request, maximumBytes: number): Promise<ArrayBuffer> {
+  if (!request.body) return new ArrayBuffer(0)
+  const reader = request.body.getReader()
+  const parts: Uint8Array[] = []
+  let total = 0
+  for (;;) {
+    const result = await reader.read()
+    if (result.done) break
+    total += result.value.byteLength
+    if (total > maximumBytes) {
+      await reader.cancel()
+      throw new HttpError(413, 'Encrypted chunk is too large')
+    }
+    parts.push(result.value)
+  }
+  const joined = new Uint8Array(total)
+  let offset = 0
+  for (const part of parts) {
+    joined.set(part, offset)
+    offset += part.byteLength
+  }
+  return joined.buffer
+}
+
+async function authenticate(request: Request, env: CloudEnv): Promise<AuthenticatedUser> {
+  const authorization = request.headers.get('Authorization')
+  if (!authorization?.startsWith('Bearer ')) throw new HttpError(401, 'Sign in to use cloud storage')
+  if (!env.VAULT_OWNER_ID || !env.SUPABASE_URL || !env.SUPABASE_PUBLISHABLE_KEY) {
+    throw new HttpError(503, 'Cloud storage is not configured')
+  }
+  const accessToken = authorization.slice(7)
+  const userResponse = await fetch(`${env.SUPABASE_URL.replace(/\/$/, '')}/auth/v1/user`, {
+    headers: {
+      apikey: env.SUPABASE_PUBLISHABLE_KEY,
+      Authorization: `Bearer ${accessToken}`,
+    },
+  })
+  if (!userResponse.ok) throw new HttpError(401, 'Your cloud session is invalid or expired')
+  const user: unknown = await userResponse.json()
+  if (!user || typeof user !== 'object' || !('id' in user) || typeof user.id !== 'string') {
+    throw new HttpError(401, 'Your cloud session is invalid or expired')
+  }
+  if (user.id !== env.VAULT_OWNER_ID) throw new HttpError(403, 'This account is not authorized for this private vault')
+  return { id: user.id, accessToken }
+}
+
+async function supabase(
+  env: CloudEnv,
+  user: AuthenticatedUser,
+  path: string,
+  init: RequestInit = {},
+): Promise<Response> {
+  const response = await fetch(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/${path}`, {
+    ...init,
+    headers: {
+      apikey: env.SUPABASE_PUBLISHABLE_KEY,
+      Authorization: `Bearer ${user.accessToken}`,
+      'Content-Type': 'application/json',
+      ...init.headers,
+    },
+  })
+  if (!response.ok) {
+    if (response.status === 409) throw new HttpError(409, 'Cloud item conflicts with an existing revision; no data was overwritten')
+    if (response.status === 401 || response.status === 403) throw new HttpError(403, 'Database authorization rejected this operation')
+    throw new HttpError(502, 'Cloud database operation failed')
+  }
+  return response
+}
+
+async function selectRows<T>(
+  env: CloudEnv,
+  user: AuthenticatedUser,
+  tableQuery: string,
+): Promise<T[]> {
+  return await (await supabase(env, user, tableQuery)).json() as T[]
+}
+
+async function requireItem(
+  env: CloudEnv,
+  user: AuthenticatedUser,
+  itemId: string,
+): Promise<ItemRow> {
+  const rows = await selectRows<ItemRow>(
+    env,
+    user,
+    `cloud_vault_items?id=eq.${itemId}&owner_id=eq.${user.id}&select=id,item_kind,status,chunk_count,chunk_size,data_length`,
+  )
+  if (!rows[0]) throw new HttpError(404, 'Cloud item not found')
+  return rows[0]
+}
+
+async function listChunks(env: CloudEnv, user: AuthenticatedUser, itemId: string): Promise<ChunkRow[]> {
+  return selectRows<ChunkRow>(
+    env,
+    user,
+    `cloud_vault_chunks?item_id=eq.${itemId}&owner_id=eq.${user.id}&select=object_key,ciphertext_bytes,ciphertext_sha256,chunk_index&order=chunk_index.asc`,
+  )
+}
+
+async function deleteObjects(env: CloudEnv, keys: string[]): Promise<void> {
+  for (let offset = 0; offset < keys.length; offset += 1000) {
+    await env.VAULT_BUCKET.delete(keys.slice(offset, offset + 1000))
+  }
+}
+
+async function removeItem(env: CloudEnv, user: AuthenticatedUser, itemId: string): Promise<void> {
+  const item = await requireItem(env, user, itemId)
+  if (item.item_kind !== 'file') throw new HttpError(400, 'Only files can be deleted from cloud storage')
+  if (item.status === 'uploading') throw new HttpError(409, 'An unfinished upload must be cancelled instead')
+  if (item.status === 'complete') {
+    await supabase(env, user, `cloud_vault_items?id=eq.${itemId}&owner_id=eq.${user.id}`, {
+      method: 'PATCH',
+      headers: { Prefer: 'return=minimal' },
+      body: JSON.stringify({ status: 'deleting', updated_at: new Date().toISOString() }),
+    })
+  }
+  const chunks = await listChunks(env, user, itemId)
+  if (chunks.length) await deleteObjects(env, chunks.map((chunk) => chunk.object_key))
+  await supabase(env, user, `cloud_vault_items?id=eq.${itemId}&owner_id=eq.${user.id}`, {
+    method: 'DELETE',
+    headers: { Prefer: 'return=minimal' },
+  })
+}
+
+async function route(request: Request, env: CloudEnv, user: AuthenticatedUser): Promise<Response> {
+  const url = new URL(request.url)
+  const path = url.pathname.replace(/^\/api\/cloud\/?/, '')
+  const method = request.method.toUpperCase()
+
+  if (path === 'config' && method === 'GET') {
+    const rows = await selectRows<CloudKeyConfigRow>(
+      env,
+      user,
+      `cloud_vault_config?owner_id=eq.${user.id}&select=format_version,kdf_salt,wrapped_vmk,wrap_iv,kdf_iterations,recovery_wrapped_vmk,recovery_iv,pending_kdf_salt,pending_wrapped_vmk,pending_wrap_iv,pending_kdf_iterations`,
+    )
+    return rows[0] ? responseJson(rows[0]) : responseJson({ exists: false })
+  }
+  if (path === 'config' && method === 'PUT') {
+    const existing = await selectRows<{ owner_id: string }>(
+      env,
+      user,
+      `cloud_vault_config?owner_id=eq.${user.id}&select=owner_id`,
+    )
+    if (existing.length) throw new HttpError(409, 'Cloud vault is already initialized')
+    const body = await readJson(request)
+    if (body.format_version !== 1 || !Number.isSafeInteger(body.kdf_iterations)
+      || (body.kdf_iterations as number) < 100_000 || (body.kdf_iterations as number) > 2_000_000) {
+      throw new HttpError(400, 'Cloud key configuration is invalid')
+    }
+    const values = {
+      owner_id: user.id,
+      format_version: 1,
+      kdf_iterations: body.kdf_iterations,
+      kdf_salt: assertBase64(body.kdf_salt, 16),
+      wrapped_vmk: assertBase64(body.wrapped_vmk),
+      wrap_iv: assertBase64(body.wrap_iv, 12),
+      recovery_wrapped_vmk: assertBase64(body.recovery_wrapped_vmk),
+      recovery_iv: assertBase64(body.recovery_iv, 12),
+    }
+    await supabase(env, user, 'cloud_vault_config', {
+      method: 'POST',
+      headers: { Prefer: 'return=minimal' },
+      body: JSON.stringify(values),
+    })
+    return new Response(null, { status: 201 })
+  }
+  if (path === 'config/pending' && method === 'POST') {
+    const body = await readJson(request)
+    const rows = await selectRows<CloudKeyConfigRow>(
+      env,
+      user,
+      `cloud_vault_config?owner_id=eq.${user.id}&select=format_version,kdf_salt,wrapped_vmk,wrap_iv,kdf_iterations,recovery_wrapped_vmk,recovery_iv,pending_kdf_salt,pending_wrapped_vmk,pending_wrap_iv,pending_kdf_iterations`,
+    )
+    if (!rows[0]) throw new HttpError(404, 'Cloud vault has not been initialized')
+    if (rows[0].pending_wrapped_vmk) throw new HttpError(409, 'A password change is already pending')
+    if (!Number.isSafeInteger(body.kdf_iterations)
+      || (body.kdf_iterations as number) < 100_000 || (body.kdf_iterations as number) > 2_000_000) {
+      throw new HttpError(400, 'Password wrapper is invalid')
+    }
+    const updated = await supabase(env, user, `cloud_vault_config?owner_id=eq.${user.id}&pending_wrapped_vmk=is.null`, {
+      method: 'PATCH',
+      headers: { Prefer: 'return=representation' },
+      body: JSON.stringify({
+        pending_kdf_salt: assertBase64(body.kdf_salt, 16),
+        pending_wrapped_vmk: assertBase64(body.wrapped_vmk),
+        pending_wrap_iv: assertBase64(body.wrap_iv, 12),
+        pending_kdf_iterations: body.kdf_iterations,
+      }),
+    })
+    if (!(await updated.json() as unknown[]).length) throw new HttpError(409, 'A password change is already pending')
+    return new Response(null, { status: 204 })
+  }
+  if (path === 'config/finalize' && method === 'POST') {
+    const rows = await selectRows<CloudKeyConfigRow>(
+      env,
+      user,
+      `cloud_vault_config?owner_id=eq.${user.id}&select=format_version,kdf_salt,wrapped_vmk,wrap_iv,kdf_iterations,recovery_wrapped_vmk,recovery_iv,pending_kdf_salt,pending_wrapped_vmk,pending_wrap_iv,pending_kdf_iterations`,
+    )
+    const current = rows[0]
+    if (!current?.pending_wrapped_vmk || !current.pending_kdf_salt
+      || !current.pending_wrap_iv || !current.pending_kdf_iterations) {
+      throw new HttpError(409, 'There is no password change to finalize')
+    }
+    await supabase(env, user, `cloud_vault_config?owner_id=eq.${user.id}`, {
+      method: 'PATCH',
+      headers: { Prefer: 'return=minimal' },
+      body: JSON.stringify({
+        kdf_salt: current.pending_kdf_salt,
+        wrapped_vmk: current.pending_wrapped_vmk,
+        wrap_iv: current.pending_wrap_iv,
+        kdf_iterations: current.pending_kdf_iterations,
+        pending_kdf_salt: null,
+        pending_wrapped_vmk: null,
+        pending_wrap_iv: null,
+        pending_kdf_iterations: null,
+      }),
+    })
+    return new Response(null, { status: 204 })
+  }
+  if (path === 'config/pending' && method === 'DELETE') {
+    await supabase(env, user, `cloud_vault_config?owner_id=eq.${user.id}`, {
+      method: 'PATCH',
+      headers: { Prefer: 'return=minimal' },
+      body: JSON.stringify({
+        pending_kdf_salt: null,
+        pending_wrapped_vmk: null,
+        pending_wrap_iv: null,
+        pending_kdf_iterations: null,
+      }),
+    })
+    return new Response(null, { status: 204 })
+  }
+  if (path === 'config/recover' && method === 'POST') {
+    const body = await readJson(request)
+    if (body.format_version !== 1 || !Number.isSafeInteger(body.kdf_iterations)
+      || (body.kdf_iterations as number) < 100_000 || (body.kdf_iterations as number) > 2_000_000) {
+      throw new HttpError(400, 'Recovered cloud key configuration is invalid')
+    }
+    const response = await supabase(env, user, `cloud_vault_config?owner_id=eq.${user.id}`, {
+      method: 'PATCH',
+      headers: { Prefer: 'return=representation' },
+      body: JSON.stringify({
+        kdf_salt: assertBase64(body.kdf_salt, 16),
+        wrapped_vmk: assertBase64(body.wrapped_vmk),
+        wrap_iv: assertBase64(body.wrap_iv, 12),
+        kdf_iterations: body.kdf_iterations,
+        recovery_wrapped_vmk: assertBase64(body.recovery_wrapped_vmk),
+        recovery_iv: assertBase64(body.recovery_iv, 12),
+        pending_kdf_salt: null,
+        pending_wrapped_vmk: null,
+        pending_wrap_iv: null,
+        pending_kdf_iterations: null,
+      }),
+    })
+    if (!(await response.json() as unknown[]).length) throw new HttpError(404, 'Cloud vault has not been initialized')
+    return new Response(null, { status: 204 })
+  }
+  if (path === 'items' && method === 'GET') {
+    const rows = await selectRows<unknown>(
+      env,
+      user,
+      `cloud_vault_items?owner_id=eq.${user.id}&status=eq.complete&select=id,item_kind,encrypted_metadata,metadata_iv,chunk_count,chunk_size,data_length,created_at,updated_at&order=updated_at.desc`,
+    )
+    return responseJson(rows)
+  }
+  if (path === 'items' && method === 'POST') {
+    const body = await readJson(request)
+    if (body.item_kind !== 'folder') throw new HttpError(400, 'Only encrypted folders can be created here')
+    const id = assertUuid(typeof body.id === 'string' ? body.id : undefined)
+    const encryptedMetadata = assertBase64(body.encrypted_metadata)
+    const metadataIv = assertBase64(body.metadata_iv, 12)
+    const existing = await selectRows<{
+      item_kind: string
+      status: string
+      encrypted_metadata: string
+      metadata_iv: string
+    }>(
+      env,
+      user,
+      `cloud_vault_items?id=eq.${id}&owner_id=eq.${user.id}&select=item_kind,status,encrypted_metadata,metadata_iv`,
+    )
+    if (existing[0]) {
+      const current = existing[0]
+      if (current.item_kind === 'folder' && current.status === 'complete'
+        && current.encrypted_metadata === encryptedMetadata && current.metadata_iv === metadataIv) {
+        return new Response(null, { status: 200 })
+      }
+      throw new HttpError(409, 'Cloud item conflicts with an existing revision; no data was overwritten')
+    }
+    const payload = {
+      id,
+      owner_id: user.id,
+      item_kind: 'folder',
+      encrypted_metadata: encryptedMetadata,
+      metadata_iv: metadataIv,
+      status: 'complete',
+      chunk_count: 0,
+      chunk_size: 0,
+      data_length: 0,
+    }
+    await supabase(env, user, 'cloud_vault_items', {
+      method: 'POST',
+      headers: { Prefer: 'return=minimal' },
+      body: JSON.stringify(payload),
+    })
+    return new Response(null, { status: 201 })
+  }
+  if (path === 'uploads' && method === 'POST') {
+    const body = await readJson(request)
+    const id = assertUuid(typeof body.id === 'string' ? body.id : undefined)
+    if (body.item_kind !== 'file' || !Number.isSafeInteger(body.chunk_count)
+      || (body.chunk_count as number) < 1 || (body.chunk_count as number) > MAX_CHUNKS
+      || body.chunk_size !== CHUNK_SIZE || !Number.isSafeInteger(body.data_length)
+      || (body.data_length as number) < 0
+      || (body.chunk_count as number) !== Math.max(1, Math.ceil((body.data_length as number) / CHUNK_SIZE))) {
+      throw new HttpError(400, 'File upload manifest is invalid')
+    }
+    const encryptedMetadata = assertBase64(body.encrypted_metadata)
+    const metadataIv = assertBase64(body.metadata_iv, 12)
+    const existing = await selectRows<{
+      item_kind: string
+      status: string
+      encrypted_metadata: string
+      metadata_iv: string
+      chunk_count: number
+      chunk_size: number
+      data_length: number
+    }>(
+      env,
+      user,
+      `cloud_vault_items?id=eq.${id}&owner_id=eq.${user.id}&select=item_kind,status,encrypted_metadata,metadata_iv,chunk_count,chunk_size,data_length`,
+    )
+    if (existing[0]) {
+      const current = existing[0]
+      if (current.item_kind === 'file' && current.status === 'uploading'
+        && current.encrypted_metadata === encryptedMetadata && current.metadata_iv === metadataIv
+        && current.chunk_count === body.chunk_count && current.chunk_size === body.chunk_size
+        && Number(current.data_length) === Number(body.data_length)) {
+        return new Response(null, { status: 200 })
+      }
+      throw new HttpError(409, 'Cloud item conflicts with an existing revision; no data was overwritten')
+    }
+    await supabase(env, user, 'cloud_vault_items', {
+      method: 'POST',
+      headers: { Prefer: 'return=minimal' },
+      body: JSON.stringify({
+        id,
+        owner_id: user.id,
+        item_kind: 'file',
+        encrypted_metadata: encryptedMetadata,
+        metadata_iv: metadataIv,
+        status: 'uploading',
+        chunk_count: body.chunk_count,
+        chunk_size: CHUNK_SIZE,
+        data_length: body.data_length,
+      }),
+    })
+    return new Response(null, { status: 201 })
+  }
+
+  const chunkRoute = path.match(/^uploads\/([0-9a-f-]+)\/chunks\/([0-9]+)$/i)
+  if (chunkRoute && method === 'PUT') {
+    const itemId = assertUuid(chunkRoute[1])
+    const chunkIndex = Number(chunkRoute[2])
+    const item = await requireItem(env, user, itemId)
+    if (item.item_kind !== 'file' || item.status !== 'uploading' || chunkIndex >= item.chunk_count) {
+      throw new HttpError(409, 'Upload is not accepting this chunk')
+    }
+    const contentLength = Number(request.headers.get('Content-Length') ?? 0)
+    if (contentLength > CHUNK_SIZE + 16) throw new HttpError(413, 'Encrypted chunk is too large')
+    const bytes = await readLimitedBody(request, CHUNK_SIZE + 16)
+    const dataLength = Number(item.data_length)
+    const expectedLength = (dataLength === 0 ? 0 : Math.min(CHUNK_SIZE, dataLength - chunkIndex * CHUNK_SIZE)) + 16
+    if (bytes.byteLength !== expectedLength) throw new HttpError(400, 'Encrypted chunk length is invalid')
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
+    const digestHex = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')
+    const existing = (await listChunks(env, user, itemId)).find((chunk) => chunk.chunk_index === chunkIndex)
+    if (existing) {
+      if (existing.ciphertext_sha256 === digestHex && existing.ciphertext_bytes === bytes.byteLength) {
+        return new Response(null, { status: 204 })
+      }
+      throw new HttpError(409, 'This chunk already exists with different encrypted content')
+    }
+    const objectKey = crypto.randomUUID()
+    await env.VAULT_BUCKET.put(objectKey, bytes)
+    try {
+      await supabase(env, user, 'cloud_vault_chunks', {
+        method: 'POST',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify({
+          item_id: itemId,
+          owner_id: user.id,
+          chunk_index: chunkIndex,
+          object_key: objectKey,
+          ciphertext_bytes: bytes.byteLength,
+          ciphertext_sha256: digestHex,
+        }),
+      })
+    } catch (cause) {
+      await env.VAULT_BUCKET.delete(objectKey)
+      if (cause instanceof HttpError && cause.status === 502) throw new HttpError(409, 'This chunk could not be recorded; retry the same encrypted chunk')
+      throw cause
+    }
+    return new Response(null, { status: 201 })
+  }
+
+  const uploadCompletion = path.match(/^uploads\/([0-9a-f-]+)\/complete$/i)
+  if (uploadCompletion && method === 'POST') {
+    const itemId = assertUuid(uploadCompletion[1])
+    const item = await requireItem(env, user, itemId)
+    if (item.item_kind !== 'file' || item.status !== 'uploading') throw new HttpError(409, 'Upload is no longer active')
+    const chunks = await listChunks(env, user, itemId)
+    if (chunks.length !== item.chunk_count
+      || chunks.some((chunk, index) => chunk.chunk_index !== index)) {
+      throw new HttpError(409, 'Upload is incomplete; no file was published')
+    }
+    await supabase(env, user, `cloud_vault_items?id=eq.${itemId}&owner_id=eq.${user.id}&status=eq.uploading`, {
+      method: 'PATCH',
+      headers: { Prefer: 'return=minimal' },
+      body: JSON.stringify({ status: 'complete', updated_at: new Date().toISOString() }),
+    })
+    return new Response(null, { status: 204 })
+  }
+
+  const itemChunk = path.match(/^items\/([0-9a-f-]+)\/chunks\/([0-9]+)$/i)
+  if (itemChunk && method === 'GET') {
+    const itemId = assertUuid(itemChunk[1])
+    const item = await requireItem(env, user, itemId)
+    if (item.status !== 'complete') throw new HttpError(404, 'Cloud file not found')
+    const index = Number(itemChunk[2])
+    if (!Number.isSafeInteger(index) || index < 0 || index >= item.chunk_count) throw new HttpError(404, 'Encrypted chunk not found')
+    const chunk = (await listChunks(env, user, itemId)).find((entry) => entry.chunk_index === index)
+    if (!chunk) throw new HttpError(404, 'Encrypted chunk not found')
+    const object = await env.VAULT_BUCKET.get(chunk.object_key)
+    if (!object?.body) throw new HttpError(502, 'Encrypted file content is unavailable')
+    return new Response(object.body, {
+      headers: {
+        'Cache-Control': 'no-store',
+        'Content-Length': String(chunk.ciphertext_bytes),
+        'Content-Type': 'application/octet-stream',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    })
+  }
+
+  const itemDelete = path.match(/^items\/([0-9a-f-]+)$/i)
+  if (itemDelete && method === 'DELETE') {
+    await removeItem(env, user, assertUuid(itemDelete[1]))
+    return new Response(null, { status: 204 })
+  }
+  const uploadDelete = path.match(/^uploads\/([0-9a-f-]+)$/i)
+  if (uploadDelete && method === 'DELETE') {
+    const itemId = assertUuid(uploadDelete[1])
+    const items = await selectRows<ItemRow>(
+      env,
+      user,
+      `cloud_vault_items?id=eq.${itemId}&owner_id=eq.${user.id}&select=id,item_kind,status,chunk_count,chunk_size,data_length`,
+    )
+    const item = items[0]
+    if (!item) return new Response(null, { status: 204 })
+    if (item.item_kind !== 'file' || item.status !== 'uploading') throw new HttpError(409, 'Only an unfinished upload can be cancelled')
+    const chunks = await listChunks(env, user, itemId)
+    if (chunks.length) await deleteObjects(env, chunks.map((chunk) => chunk.object_key))
+    await supabase(env, user, `cloud_vault_items?id=eq.${itemId}&owner_id=eq.${user.id}&status=eq.uploading`, {
+      method: 'DELETE',
+      headers: { Prefer: 'return=minimal' },
+    })
+    return new Response(null, { status: 204 })
+  }
+
+  throw new HttpError(404, 'Cloud API route not found')
+}
+
+interface CloudKeyConfigRow {
+  format_version: 1
+  kdf_salt: string
+  wrapped_vmk: string
+  wrap_iv: string
+  kdf_iterations: number
+  recovery_wrapped_vmk: string
+  recovery_iv: string
+  pending_kdf_salt: string | null
+  pending_wrapped_vmk: string | null
+  pending_wrap_iv: string | null
+  pending_kdf_iterations: number | null
+}
+
+export async function onRequest(context: { request: Request; env: CloudEnv }): Promise<Response> {
+  const { request, env } = context
+  try {
+    if (!request.url.includes('/api/cloud')) throw new HttpError(404, 'Cloud API route not found')
+    const clientIp = request.headers.get('CF-Connecting-IP') ?? 'unknown'
+    if (!consumeRateLimit(`ip:${clientIp}`)) {
+      throw new HttpError(429, 'Cloud API rate limit reached; wait before trying again')
+    }
+    const user = await authenticate(request, env)
+    if (!consumeRateLimit(`user:${user.id}`)) {
+      throw new HttpError(429, 'Cloud API rate limit reached; wait before trying again')
+    }
+    return await route(request, env, user)
+  } catch (cause) {
+    if (cause instanceof HttpError) return responseJson({ error: cause.message }, cause.status)
+    console.error('Cloud API request failed')
+    return responseJson({ error: 'Cloud storage operation failed; try again' }, 500)
+  }
+}

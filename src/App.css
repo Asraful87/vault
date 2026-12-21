@@ -332,6 +332,17 @@
   white-space: nowrap;
 }
 
+.topbar .cloud-mode-button {
+  flex: 0 0 auto;
+  padding: 7px 10px;
+  font-size: 10px;
+}
+
+.auth-card .cloud-mode-button {
+  justify-content: center;
+  margin-top: 12px;
+}
+
 .status-dot {
   width: 6px;
   height: 6px;
@@ -2222,6 +2233,10 @@ button:disabled {
   }
 
   .local-status {
+    display: none;
+  }
+
+  .topbar .cloud-mode-button {
     display: none;
   }
 

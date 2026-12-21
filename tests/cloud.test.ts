@@ -1,0 +1,265 @@
+import { strict as assert } from 'node:assert'
+import { test } from 'node:test'
+import { onRequest } from '../functions/api/cloud/[[path]].ts'
+import {
+  encryptCloudBackupManifest,
+  readCloudBackupManifest,
+} from '../src/lib/cloudBackup.ts'
+import {
+  bytesToArrayBuffer,
+  createCloudKey,
+  decryptCloudMetadata,
+  encodeBase64,
+  encryptCloudMetadata,
+  recoverCloudKey,
+  recoverVmkFromBackup,
+  rewrapCloudKey,
+  wrapCloudVmkForBackup,
+  type CloudMetadata,
+} from '../src/lib/cloudCrypto.ts'
+import { randomBytes } from '../src/lib/crypto.ts'
+
+const ownerId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const otherId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+const itemId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+
+test('cloud key password change and recovery preserve encrypted metadata', async () => {
+  const created = await createCloudKey('Correct horse battery staple 73!', ownerId)
+  const metadata: CloudMetadata = {
+    kind: 'folder',
+    name: 'Private folder',
+    modified: '2026-12-21T00:00:00.000Z',
+  }
+  const encrypted = await encryptCloudMetadata(created.key, ownerId, itemId, metadata)
+
+  assert.deepEqual(
+    await decryptCloudMetadata(created.key, ownerId, itemId, 'folder', encrypted.encrypted_metadata, encrypted.metadata_iv),
+    metadata,
+  )
+  await assert.rejects(() => decryptCloudMetadata(
+    created.key,
+    otherId,
+    itemId,
+    'folder',
+    encrypted.encrypted_metadata,
+    encrypted.metadata_iv,
+  ))
+
+  const changed = await rewrapCloudKey('Correct horse battery staple 73!', 'Another strong password 84!', ownerId, created.config)
+  await assert.rejects(() => rewrapCloudKey('wrong old password', 'unused password 85!', ownerId, created.config))
+  assert.deepEqual(
+    await decryptCloudMetadata(changed.key, ownerId, itemId, 'folder', encrypted.encrypted_metadata, encrypted.metadata_iv),
+    metadata,
+  )
+  const recovered = await recoverCloudKey(created.recoveryCode, 'Reset account password 96!', ownerId, created.config)
+  assert.deepEqual(
+    await decryptCloudMetadata(recovered.key, ownerId, itemId, 'folder', encrypted.encrypted_metadata, encrypted.metadata_iv),
+    metadata,
+  )
+  await assert.rejects(() => recoverCloudKey('invalid', 'new password 97!', ownerId, created.config))
+})
+
+test('encrypted cloud backup manifest recovers the VMK only with its separate credential', async () => {
+  const created = await createCloudKey('Cloud account password 73!', ownerId)
+  const backupBytes = randomBytes(32)
+  const backupCode = encodeBase64(backupBytes)
+  const backupKey = await crypto.subtle.importKey('raw', bytesToArrayBuffer(backupBytes), { name: 'AES-GCM' }, false, ['encrypt', 'decrypt'])
+  const vmkWrapper = await wrapCloudVmkForBackup('Cloud account password 73!', ownerId, created.config, backupKey)
+  const { header, ciphertext } = await encryptCloudBackupManifest({
+    format: 1,
+    ownerId,
+    items: [],
+    chunks: {},
+    wrappedVmk: vmkWrapper.wrappedVmk,
+    vmkIv: vmkWrapper.iv,
+  }, backupKey, ownerId)
+  const backupFile = new File([header, ciphertext], 'vault.avcloud')
+  const parsed = await readCloudBackupManifest(backupFile, backupCode, ownerId)
+  const vmk = await recoverVmkFromBackup(parsed.backupKey, ownerId, parsed.manifest.wrappedVmk, parsed.manifest.vmkIv)
+  const restored = await crypto.subtle.importKey('raw', bytesToArrayBuffer(vmk), { name: 'AES-GCM' }, false, ['decrypt'])
+  const metadata: CloudMetadata = { kind: 'folder', name: 'Recovered', modified: '2026-12-21T00:00:00.000Z' }
+  const encrypted = await encryptCloudMetadata(created.key, ownerId, itemId, metadata)
+  assert.deepEqual(
+    await decryptCloudMetadata(restored, ownerId, itemId, 'folder', encrypted.encrypted_metadata, encrypted.metadata_iv),
+    metadata,
+  )
+  await assert.rejects(() => readCloudBackupManifest(backupFile, encodeBase64(randomBytes(32)), ownerId))
+  backupBytes.fill(0)
+  vmk.fill(0)
+})
+
+interface DatabaseRow extends Record<string, unknown> {}
+
+function createWorkerHarness() {
+  const tables = new Map<string, DatabaseRow[]>([
+    ['cloud_vault_items', []],
+    ['cloud_vault_chunks', []],
+    ['cloud_vault_config', []],
+  ])
+  const objects = new Map<string, ArrayBuffer>()
+  let authenticatedUserId = ownerId
+  let databaseRequests = 0
+  const originalFetch = globalThis.fetch
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
+    if (url.pathname.endsWith('/auth/v1/user')) return Response.json({ id: authenticatedUserId })
+    databaseRequests += 1
+    const table = url.pathname.split('/rest/v1/')[1]
+    const rows = tables.get(table)
+    if (!rows) return new Response('missing table', { status: 404 })
+    const matches = (row: DatabaseRow) => Array.from(url.searchParams.entries()).every(([key, value]) => {
+      if (key === 'select' || key === 'order') return true
+      if (value.startsWith('eq.')) return String(row[key]) === value.slice(3)
+      if (value === 'is.null') return row[key] === null || row[key] === undefined
+      return true
+    })
+    const method = init?.method ?? 'GET'
+    if (method === 'GET') return Response.json(rows.filter(matches))
+    if (method === 'POST') {
+      const body = JSON.parse(String(init?.body)) as DatabaseRow
+      if (table === 'cloud_vault_items' && rows.some((row) => row.id === body.id)
+        || table === 'cloud_vault_chunks' && rows.some((row) => row.item_id === body.item_id && row.chunk_index === body.chunk_index)
+        || table === 'cloud_vault_config' && rows.some((row) => row.owner_id === body.owner_id)) {
+        return new Response('duplicate', { status: 409 })
+      }
+      rows.push(body)
+      return new Response(null, { status: 201 })
+    }
+    if (method === 'PATCH') {
+      const changed = rows.filter(matches)
+      const body = JSON.parse(String(init?.body)) as DatabaseRow
+      for (const row of changed) Object.assign(row, body)
+      return new Response(init?.headers && new Headers(init.headers).get('Prefer') === 'return=representation'
+        ? JSON.stringify(changed)
+        : null, { status: 200 })
+    }
+    if (method === 'DELETE') {
+      const removed = rows.filter(matches)
+      tables.set(table, rows.filter((row) => !matches(row)))
+      if (table === 'cloud_vault_items') {
+        const ids = new Set(removed.map((row) => row.id))
+        tables.set('cloud_vault_chunks', (tables.get('cloud_vault_chunks') ?? []).filter((row) => !ids.has(row.item_id)))
+      }
+      return new Response(null, { status: 204 })
+    }
+    return new Response(null, { status: 405 })
+  }) as typeof fetch
+
+  const env = {
+    VAULT_BUCKET: {
+      async put(key: string, value: ArrayBuffer) { objects.set(key, value.slice(0)) },
+      async get(key: string) {
+        const value = objects.get(key)
+        return value ? { body: new Response(value).body } : null
+      },
+      async delete(keys: string | string[]) {
+        for (const key of Array.isArray(keys) ? keys : [keys]) objects.delete(key)
+      },
+    },
+    SUPABASE_URL: 'https://vault-test.supabase.co',
+    SUPABASE_PUBLISHABLE_KEY: 'test-publishable-key',
+    VAULT_OWNER_ID: ownerId,
+  }
+
+  return {
+    env,
+    tables,
+    objects,
+    setUser(id: string) { authenticatedUserId = id },
+    get databaseRequests() { return databaseRequests },
+    async request(path: string, method = 'GET', body?: BodyInit, contentType?: string) {
+      const headers = new Headers({ Authorization: 'Bearer test-access-token' })
+      headers.set('CF-Connecting-IP', '192.0.2.77')
+      if (contentType) headers.set('Content-Type', contentType)
+      return onRequest({
+        request: new Request(`https://vault.test/api/cloud${path}`, { method, headers, body }),
+        env,
+      })
+    },
+    restoreFetch() { globalThis.fetch = originalFetch },
+  }
+}
+
+test('cloud Worker stores only encrypted chunks, rejects conflicts, and serves the same ciphertext back', async () => {
+  const harness = createWorkerHarness()
+  try {
+    const metadata = btoa('ciphertext metadata')
+    const metadataIv = btoa(String.fromCharCode(...new Uint8Array(12)))
+    const started = await harness.request('/uploads', 'POST', JSON.stringify({
+      id: itemId,
+      item_kind: 'file',
+      encrypted_metadata: metadata,
+      metadata_iv: metadataIv,
+      chunk_count: 1,
+      chunk_size: 4 * 1024 * 1024,
+      data_length: 3,
+    }), 'application/json')
+    assert.equal(started.status, 201)
+    const encryptedChunk = Uint8Array.from({ length: 19 }, (_, index) => index + 1)
+    const chunkUpload = await harness.request(`/uploads/${itemId}/chunks/0`, 'PUT', encryptedChunk)
+    assert.equal(chunkUpload.status, 201)
+    const completed = await harness.request(`/uploads/${itemId}/complete`, 'POST', '{}', 'application/json')
+    assert.equal(completed.status, 204)
+
+    const list = await harness.request('/items')
+    assert.equal(list.status, 200)
+    const records = await list.json() as Array<{ id: string; encrypted_metadata: string }>
+    assert.equal(records.length, 1)
+    assert.equal(records[0].id, itemId)
+    assert.equal(records[0].encrypted_metadata, metadata)
+    assert.equal(JSON.stringify(records).includes('Private file name'), false)
+
+    const download = await harness.request(`/items/${itemId}/chunks/0`)
+    assert.equal(download.status, 200)
+    assert.deepEqual(new Uint8Array(await download.arrayBuffer()), encryptedChunk)
+
+    const conflict = await harness.request('/uploads', 'POST', JSON.stringify({
+      id: itemId,
+      item_kind: 'file',
+      encrypted_metadata: btoa('different metadata'),
+      metadata_iv: metadataIv,
+      chunk_count: 1,
+      chunk_size: 4 * 1024 * 1024,
+      data_length: 3,
+    }), 'application/json')
+    assert.equal(conflict.status, 409)
+
+    const deleted = await harness.request(`/items/${itemId}`, 'DELETE')
+    assert.equal(deleted.status, 204)
+    assert.equal(harness.objects.size, 0)
+    assert.equal(harness.tables.get('cloud_vault_items')?.length, 0)
+  } finally {
+    harness.restoreFetch()
+  }
+})
+
+test('cloud Worker rejects unauthenticated, non-owner, and rate-limited requests before storage access', async () => {
+  const harness = createWorkerHarness()
+  try {
+    const unauthenticated = await onRequest({
+      request: new Request('https://vault.test/api/cloud/items'),
+      env: harness.env,
+    })
+    assert.equal(unauthenticated.status, 401)
+
+    harness.setUser(otherId)
+    const nonOwner = await harness.request('/items')
+    assert.equal(nonOwner.status, 403)
+    assert.equal(harness.databaseRequests, 0)
+
+    harness.setUser(ownerId)
+    let lastStatus = 0
+    for (let index = 0; index < 1201; index += 1) {
+      const request = new Request('https://vault.test/api/cloud/items', {
+        headers: { 'CF-Connecting-IP': '203.0.113.8' },
+      })
+      lastStatus = (await onRequest({ request, env: harness.env })).status
+    }
+    assert.equal(lastStatus, 429)
+    assert.equal(harness.databaseRequests, 0)
+    assert.equal(harness.objects.size, 0)
+  } finally {
+    harness.restoreFetch()
+  }
+})

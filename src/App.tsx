@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock3,
+  Cloud,
   CloudOff,
   Download,
   Eye,
@@ -63,6 +64,7 @@ import {
   type VaultSecuritySettings,
 } from './lib/localVault'
 import { createEncryptedBackup, readEncryptedBackup } from './lib/backup'
+import { CloudVault } from './components/CloudVault'
 
 interface WritableFile {
   write(chunk: ArrayBuffer): Promise<void>
@@ -237,6 +239,7 @@ function FileTypeIcon({ name, type }: { name: string; type?: string }) {
 }
 
 function App() {
+  const [cloudMode, setCloudMode] = useState(false)
   const [locked, setLocked] = useState(true)
   const [passwordVisible, setPasswordVisible] = useState(false)
   const [unlocking, setUnlocking] = useState(false)
@@ -1220,6 +1223,8 @@ function App() {
     </Modal>
   ) : null
 
+  if (cloudMode) return <CloudVault onBack={() => setCloudMode(false)} />
+
   if (locked) {
     return (
       <main className="auth-shell">
@@ -1261,8 +1266,9 @@ function App() {
               }} />
             </form>
             <div className="auth-assurance"><span><Check size={14} /> AES-256-GCM encryption</span><span><Check size={14} /> Stored only in this browser</span></div>
+            <button className="secondary-button cloud-mode-button" type="button" onClick={() => setCloudMode(true)}><Cloud size={16} />Open cloud vault</button>
           </section>
-          <p className="auth-footnote"><CloudOff size={14} /> Local vault · Cloud sync is not configured</p>
+          <p className="auth-footnote"><CloudOff size={14} /> Local vault · Cloud Vault is separate</p>
         </div>
         {restoreDialog}
       </main>
@@ -1359,6 +1365,7 @@ function App() {
             {searchQuery && <button className="search-clear" onClick={() => { setSearchQuery(''); setVisibleLimit(60) }} aria-label="Clear search"><X size={15} /></button>}
           </label>
           <span className="local-status"><span className="status-dot" /> Local &amp; encrypted</span>
+          <button className="button-secondary cloud-mode-button" onClick={() => setCloudMode(true)}><Cloud size={15} />Cloud vault</button>
           <button className="icon-button lock-button" aria-label="Lock vault" title="Lock vault" onClick={() => lockVault()}><LockKeyhole size={17} /></button>
         </header>
         <div className="local-notice"><CloudOff size={15} /><span>Encrypted on this device</span><i />No cloud sync configured</div>

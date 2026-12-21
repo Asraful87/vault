@@ -5,14 +5,16 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:cloud": "npm run build && wrangler pages dev dist",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "test": "node --experimental-strip-types --test tests/backup.test.ts tests/chunkCrypto.test.ts tests/localVault.test.ts",
-    "deploy:pages": "npm run lint && npm test && npm run build && wrangler pages deploy dist --project-name=ashraful-vault"
+    "test": "node --experimental-strip-types --test tests/backup.test.ts tests/chunkCrypto.test.ts tests/cloud.test.ts tests/localVault.test.ts",
+    "deploy:pages": "npm run lint && npm test && npm run build && wrangler pages deploy dist --project-name=vault"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.2",
+    "@supabase/supabase-js": "^2.121.0",
     "@tailwindcss/vite": "^4.3.5",
     "lucide-react": "^1.94.0",
     "react": "^19.3.1",

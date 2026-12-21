@@ -21,25 +21,71 @@ Private document vault built with React, TypeScript, Vite, Tailwind CSS, and Web
 - Use a responsive dark-theme interface with overview, recent, starred, folders, trash, and settings views; desktop sidebar and mobile bottom navigation adapt to screen size.
 - Browse files in list or grid layouts, search and sort, select multiple files, and manage rename, move, star, trash, restore, and permanent-delete actions through labeled dialogs and action sheets.
 - Configure local security and recovery from organized settings sections. Motion respects reduced-motion preferences, and the interface provides empty states, progress feedback, and undo for supported trash actions.
-- Run Web Crypto, backup corruption, wrong-key, empty-backup, relationship, chunk authentication/order, IndexedDB chunk storage, revision conflicts, password rotation, and 16 MiB backup tests with `npm test` (10 tests currently).
-- An initial Supabase RLS schema stores encrypted metadata and opaque object keys; it does not implement cloud access.
-- The Phase 1 hosted architecture audit and security risks are documented in [docs/hosted-vault-architecture.md](./docs/hosted-vault-architecture.md). This is a proposal only; authentication, Worker APIs, R2 storage, and synchronization are not implemented.
+- Run Web Crypto, backup corruption, wrong-key, folder relationship, chunk integrity, IndexedDB, cloud key recovery/password change, Worker authorization, ciphertext upload/download, and conflict tests with `npm test`.
+- Use the separate Cloud Vault mode for Supabase Auth, encrypted cloud files and folders, private R2 through a Pages Function, explicit local-backup import, and encrypted cloud backup export/restore.
+- The new cloud migration uses `cloud_vault_*` tables so it does not collide with the older, unapplied-or-unknown `vault_items` scaffold. The older migration is unchanged.
+- The Phase 1 hosted architecture audit and security risks remain in [docs/hosted-vault-architecture.md](./docs/hosted-vault-architecture.md); it predates this cloud MVP.
+
+## Cloud MVP setup
+
+The cloud mode uses Supabase Auth email/password, Supabase PostgreSQL with owner RLS, one Cloudflare Pages Function, and a private R2 bucket. Supabase Auth handles password authentication; there is no public registration form. The Function additionally checks `VAULT_OWNER_ID` on every API request. Cloud metadata is encrypted in the browser; R2 receives only AES-GCM ciphertext chunks. Cloud object names, folder names, and parent relationships are inside encrypted metadata.
+
+### Development setup
+
+1. Create a **development** Supabase project. In Auth settings, disable public sign-ups, create the single owner account from the dashboard, enable the email/password provider, and allow the local and Pages redirect URLs used by password reset.
+2. Verify the state of the existing Supabase migrations before applying anything. The old `20261221173500_initial_vault_schema.sql` is not changed and its remote application state is unknown. Apply only `supabase/migrations/20261221221300_cloud_mvp.sql` after confirming the three `cloud_vault_*` tables do not already exist. This migration adds tables and owner-scoped RLS; it does not drop or rewrite the old schema.
+3. Copy the owner user's UUID from Supabase Auth. Create a private R2 bucket named `ashraful-vault-dev` (do not enable public access).
+4. Create an ignored `.env.local` for the Vite build:
+
+   ```text
+   VITE_SUPABASE_URL=https://<project-ref>.supabase.co
+   VITE_SUPABASE_PUBLISHABLE_KEY=<Supabase publishable key>
+   ```
+
+   The publishable key is intended for browser use. Never put a Supabase service-role/secret key in this file or any frontend variable.
+5. Create an ignored `.dev.vars` for the Pages Function:
+
+   ```text
+   SUPABASE_URL=https://<project-ref>.supabase.co
+   SUPABASE_PUBLISHABLE_KEY=<Supabase publishable key>
+   VAULT_OWNER_ID=<owner user UUID>
+   ```
+
+   These settings contain no service-role key or R2 credentials. The private development R2 binding is declared in `wrangler.toml`.
+6. With Node.js 22.6 or newer, run `npm install` and `npm run dev:cloud`, then open `http://127.0.0.1:8788`. This runs Pages Functions locally; plain `npm run dev` starts Vite only and does not provide the cloud API.
+
+The owner account, applied migration, and development R2 bucket were reported ready on 2026-12-22. The bucket is visible to the authenticated Wrangler account. Supabase auth/database/R2 operations remain unverified until the local environment values are configured.
+
+### Cloud key and backup behavior
+
+- The signed-in account password derives a PBKDF2-SHA-256 (600,000 iteration) wrapping key. It wraps a random 256-bit Vault Master Key (VMK); a separate random 256-bit DEK encrypts each file in 4 MiB AES-256-GCM chunks. Random 96-bit IVs and authenticated chunk ordering/lengths are used. Password change rewraps the VMK; it does not re-encrypt file data.
+- The initial setup shows a one-time 256-bit cloud recovery credential. Store it separately. Supabase password reset restores account access only; the recovery credential is required to rewrap the VMK. If both are unavailable, encrypted cloud content is unrecoverable unless a separate cloud backup and its backup recovery credential exist.
+- Cloud backup export writes encrypted metadata plus already-encrypted file chunks to an `.avcloud` file and displays a separate random recovery credential. Restore requires the same owner account and does not overwrite differing cloud items; identical prior items are verified and skipped so an interrupted restore can be retried.
+- “Import local vault” reads an existing `.avbackup` plus its local backup recovery key and re-encrypts active files into the cloud vault. It never writes to, moves, or deletes the local vault. Trashed local files are skipped. The imported backup and recovery key are required; this is an explicit copy, not automatic synchronization.
+
+### Pages and production setup
+
+- The existing Cloudflare Pages project is named `vault`. Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` as Pages **build** variables. Set `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and `VAULT_OWNER_ID` as Pages Function runtime variables.
+- Bind a separate private production R2 bucket as `VAULT_BUCKET`; do not reuse the development bucket. The checked-in Wrangler config currently targets the development bucket only.
+- Pages Wrangler configuration rejects the Workers-only `ratelimits` binding. The Function currently applies a bounded, per-isolate in-memory limit of 1200 requests/minute per IP and authenticated owner. This is best-effort, not globally shared; Supabase Auth separately applies managed login limits. A stronger distributed API limit requires a supported edge rate-limiting mechanism and has not been configured.
+- Keep public registration disabled, set the exact production password-reset redirect URL, use HTTPS/custom domain, and narrow the CSP Supabase origin in `public/_headers` from the development wildcard to the exact project host.
+- The development migration and bucket were reported provisioned, but live Supabase auth/RLS/R2 tests have not run because `.env.local` and `.dev.vars` are absent. The existing production Pages deployment still serves the earlier local-only build; do not deploy the cloud version until live development tests pass and production bindings/variables use separate production resources.
 
 ## Important limitations
 
-This is currently a **single-browser local vault**, not a cloud service. It does not sync between devices and browser storage can be removed by the browser, device, or user.
+The **Local Vault** remains a single-browser vault; it does not sync and its IndexedDB data can be removed by the browser, device, or user. The separate Cloud Vault mode provides basic cross-device retrieval after the cloud setup above.
 
 Store the recovery key separately from its backup file. Anyone who obtains both can decrypt the backup. If the recovery key is lost, the backup cannot be restored; if both the master password and recovery key are lost, data is unrecoverable. The recovery key is shown once after export and is not stored by the app. A recovery restore re-encrypts the contents under a newly chosen master password.
 
 Locking clears app-held decrypted state and drops the key reference, but browsers do not guarantee immediate zeroization of JavaScript memory. Activity is measured from pointer, keyboard, touch, and wheel events. A page left open by a browser crash may retain process memory until the browser discards it. A local page script compromise (including XSS or a malicious browser extension) can access files while the vault is unlocked; client-side encryption does not defend against a compromised browser.
 
-New uploads are encrypted one 4 MiB slice at a time. Downloads are also decrypted a chunk at a time when the browser supports the File System Access API; the compatibility fallback builds a Blob and can consume memory proportional to the complete file. Existing pre-chunk records, direct password changes, and encrypted backup export/restore still materialize complete file contents in memory. An upload that is interrupted by an ordinary runtime error removes its incomplete chunks; if the tab or browser is terminated abruptly, encrypted orphan chunks can remain in IndexedDB but are not exposed as a file. Browser storage may need to be cleared to remove such leftovers.
+New uploads are encrypted one 4 MiB slice at a time. Downloads are also decrypted a chunk at a time when the browser supports the File System Access API; the compatibility fallback builds a Blob and can consume memory proportional to the complete file. Existing pre-chunk records, direct password changes, and encrypted backup export/restore still materialize complete file contents in memory. The explicit local-backup import uses the existing backup reader and also materializes its contents in memory. An upload that is interrupted by an ordinary runtime error removes its incomplete chunks; if the tab or browser is terminated abruptly, encrypted orphan chunks can remain in IndexedDB but are not exposed as a file. Browser storage may need to be cleared to remove such leftovers.
 
 Automatic/manual lock notifications are broadcast between same-origin tabs. A changed vault salt prevents an old tab from writing with a stale key after password rotation or backup restore. A monotonic IndexedDB revision prevents password rotation from replacing records changed concurrently; stale metadata updates are rejected rather than silently overwriting one another. Normal same-vault changes are not live-synchronized; refresh/unlock before editing in another tab.
 
 Manual lock and state clearing, one-minute inactivity locking with a controlled browser clock, wrong-password rejection, password change, refresh/unlock persistence, an independent recovery backup after password change, a 5 MiB chunked upload and download through a mocked streaming writer, two-tab stale-write rejection/locking, and 390px/1440px no-horizontal-overflow checks were exercised in the browser. The UI redesign was additionally smoke-tested with an encrypted upload, star, rename, move, folder navigation, list/grid switching, trash/restore, settings navigation, reduced-motion mode, and overflow checks at 320, 360, 375, 390, 430, 768, 1024, and 1440px; the temporary browser test vault was removed afterward. Real file-save destinations and the compatibility download fallback, lock-on-hidden, browser restart, abrupt-process interruption recovery, detailed visual/accessibility testing across all viewports, and concurrent file additions still need dedicated end-to-end coverage. `npm test` uses `fake-indexeddb` to verify local settings, chunk storage/integrity, revision conflict handling, atomic password rotation, and backup recoverability; real-browser checks remain manual.
 
-There is no hosted authentication service, Cloudflare Worker, private R2 deployment, remote rate limiting, or production recovery procedure. Do not treat the app as a multi-device vault until those components are implemented and independently reviewed.
+Cloud account sessions are managed by Supabase JS in browser storage, not HttpOnly cookies. A browser compromise or same-origin script injection while signed in/unlocked can access the session and plaintext. Cloud folder rename/delete/move, general revision history, conflict merging, and live push sync are not implemented. Files use new immutable IDs; duplicate IDs are rejected rather than overwritten. The cloud backup fallback for browsers without the File System Access API buffers the backup in memory.
 
 ## Security audit notes
 
@@ -50,11 +96,13 @@ There is no hosted authentication service, Cloudflare Worker, private R2 deploym
 - Direct password change verifies the current password, decrypts the current records, derives a new key with the existing PBKDF2 configuration, and replaces the vault atomically. A failed operation before commit leaves the old vault intact. Existing recovery backups use an independent recovery key and remain independently recoverable.
 - New file chunks use unique reserved 96-bit IVs and AES-GCM AAD binding file ID, chunk index/count, chunk size, and total plaintext length. Missing, duplicated, reordered, malformed, or unauthentic chunks are rejected during decryption.
 - Vault replacement changes the salt-derived vault identity; local writes reject stale identities. Revision checks detect concurrent changes before password rotation; this is not a general multi-tab synchronization protocol.
-- No production CSP/security headers, server authorization, server rate limits, or Supabase integration have been validated.
+- The Pages Function validates the Supabase access token, checks the configured owner UUID, applies a best-effort per-isolate request limit, and forwards the user's JWT to RLS-protected tables without a service-role key. Authorization and encrypted chunk operations are covered by mocked Worker tests; live Supabase auth/RLS and R2 behavior have not been tested.
+- Supabase Auth stores/authenticates the account password. PBKDF2 derives a distinct client-side key that wraps the VMK; account authentication and file encryption keys are not used interchangeably.
+- Cloud metadata is ciphertext in PostgreSQL and R2 chunks are ciphertext in a private bucket binding. Item kind, IDs, sizes, chunk indexes, timestamps, hashes, and owner IDs remain visible as operational metadata.
 
 ## Hosted architecture boundary
 
-The future hosted design is: Cloudflare Worker authenticates the owner, authorizes every request, applies rate limits, and uses HttpOnly/Secure/SameSite cookies; Supabase stores only opaque IDs and encrypted metadata under strict RLS; private R2 stores ciphertext only. The Worker must keep service credentials server-side and must not treat a client-supplied owner ID as authorization. No sync API or hosted session is currently implemented.
+The cloud MVP uses a same-origin Cloudflare Pages Function at `/api/cloud`. Supabase Auth access tokens are validated by the Function, which enforces the configured single owner and uses the same user JWT for RLS-backed database requests. The browser never supplies an authoritative owner ID, and the Function does not use a Supabase service-role key or R2 credentials. R2 is accessed only through a private bucket binding. Treat these as practical MVP controls, not a production security certification.
 
 ## Local development
 
@@ -64,6 +112,8 @@ npm run dev
 ```
 
 Open `http://127.0.0.1:5173`.
+
+For the Pages Function and local R2 emulation, complete [Cloud MVP setup](#cloud-mvp-setup) and run `npm run dev:cloud` instead.
 
 ## Checks
 
@@ -78,7 +128,7 @@ npm test
 ## Security notes
 
 - Never put Supabase service-role keys, R2 credentials, or other secrets in frontend code.
-- `src/lib/crypto.ts` and `src/lib/localVault.ts` implement local browser encryption only.
-- The database migration is a starting point; backend authorization and deployment configuration are not complete.
-- Hosted password verification should use Argon2id or an equivalently strong server-side password hash.
-- R2 objects must remain private and contain ciphertext only.
+- `src/lib/crypto.ts` and `src/lib/localVault.ts` implement the local vault; cloud encryption is in `src/lib/cloudCrypto.ts` and uses Web Crypto.
+- The cloud migration is additive and uses separate `cloud_vault_*` tables; the remote migration history still needs to be inspected before applying it.
+- Supabase Auth performs authentication and password hashing; the application does not implement a custom password protocol.
+- Keep R2 private and bind it only to the Pages Function. Cloud tests use mocks and do not establish live service configuration or deployment readiness.
