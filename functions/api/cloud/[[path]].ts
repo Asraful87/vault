@@ -31,9 +31,18 @@ interface ItemRow {
   id: string
   item_kind: 'file' | 'folder'
   status: 'uploading' | 'complete' | 'deleting'
+  parent_id: string | null
+  parent_indexed: boolean
   chunk_count: number
   chunk_size: number
   data_length: number | string
+}
+
+interface CloudListRow extends ItemRow {
+  encrypted_metadata: string
+  metadata_iv: string
+  created_at: string
+  updated_at: string
 }
 
 class HttpError extends Error {
@@ -83,6 +92,52 @@ function responseJson(value: unknown, status = 200): Response {
 function assertUuid(value: string | undefined): string {
   if (!value || !UUID_PATTERN.test(value)) throw new HttpError(400, 'Invalid item identifier')
   return value
+}
+
+function readParentId(body: Record<string, unknown>, itemId: string): string | null {
+  if (!Object.prototype.hasOwnProperty.call(body, 'parent_id')) {
+    throw new HttpError(400, 'Encrypted parent reference is required')
+  }
+  if (body.parent_id === null) return null
+  if (typeof body.parent_id !== 'string') throw new HttpError(400, 'Invalid parent identifier')
+  const parentId = assertUuid(body.parent_id)
+  if (parentId === itemId) throw new HttpError(400, 'An item cannot be its own parent')
+  return parentId
+}
+
+async function assertParentFolder(
+  env: CloudEnv,
+  user: AuthenticatedUser,
+  parentId: string | null,
+): Promise<void> {
+  if (!parentId) return
+  const parent = await requireItem(env, user, parentId)
+  if (parent.item_kind !== 'folder' || parent.status !== 'complete') {
+    throw new HttpError(409, 'The parent folder is unavailable')
+  }
+}
+
+function assertRuntimeSupabaseProject(request: Request, env: CloudEnv): void {
+  const expectedSupabaseUrl = request.headers.get('X-Vault-Supabase-URL')
+  if (!expectedSupabaseUrl || !env.SUPABASE_URL) {
+    throw new HttpError(503, 'Cloud Supabase configuration does not match this application build')
+  }
+  try {
+    const expectedUrl = new URL(expectedSupabaseUrl)
+    const runtimeUrl = new URL(env.SUPABASE_URL)
+    const isLocal = (url: URL) => ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+    const validBaseUrl = (url: URL) => (url.protocol === 'https:' || (url.protocol === 'http:' && isLocal(url)))
+      && !url.username && !url.password && !url.search && !url.hash && url.pathname === '/'
+    if (!validBaseUrl(expectedUrl) || !validBaseUrl(runtimeUrl)) {
+      throw new Error('Invalid Supabase URL')
+    }
+    if (expectedUrl.origin !== runtimeUrl.origin) {
+      throw new HttpError(503, 'Cloud Supabase configuration does not match this application build')
+    }
+  } catch (cause) {
+    if (cause instanceof HttpError) throw cause
+    throw new HttpError(503, 'Cloud Supabase configuration is invalid')
+  }
 }
 
 function assertBase64(value: unknown, expectedBytes?: number): string {
@@ -145,6 +200,7 @@ async function authenticate(request: Request, env: CloudEnv): Promise<Authentica
   if (!env.VAULT_BUCKET || !env.VAULT_OWNER_ID || !env.SUPABASE_URL || !env.SUPABASE_PUBLISHABLE_KEY) {
     throw new HttpError(503, 'Cloud storage is not configured')
   }
+  assertRuntimeSupabaseProject(request, env)
   const accessToken = authorization.slice(7)
   const userResponse = await fetch(`${env.SUPABASE_URL.replace(/\/$/, '')}/auth/v1/user`, {
     headers: {
@@ -200,7 +256,7 @@ async function requireItem(
   const rows = await selectRows<ItemRow>(
     env,
     user,
-    `cloud_vault_items?id=eq.${itemId}&owner_id=eq.${user.id}&select=id,item_kind,status,chunk_count,chunk_size,data_length`,
+    `cloud_vault_items?id=eq.${itemId}&owner_id=eq.${user.id}&select=id,item_kind,status,parent_id,parent_indexed,chunk_count,chunk_size,data_length`,
   )
   if (!rows[0]) throw new HttpError(404, 'Cloud item not found')
   return rows[0]
@@ -218,27 +274,84 @@ async function deleteObjects(env: CloudEnv, keys: string[]): Promise<void> {
   const bucket = env.VAULT_BUCKET
   if (!bucket) throw new HttpError(503, 'Cloud storage is not configured')
   for (let offset = 0; offset < keys.length; offset += 1000) {
-    await bucket.delete(keys.slice(offset, offset + 1000))
+    try {
+      await bucket.delete(keys.slice(offset, offset + 1000))
+    } catch {
+      throw new HttpError(502, 'Cloud object deletion is incomplete; retrying is safe')
+    }
   }
 }
 
 async function removeItem(env: CloudEnv, user: AuthenticatedUser, itemId: string): Promise<void> {
-  const item = await requireItem(env, user, itemId)
-  if (item.item_kind !== 'file') throw new HttpError(400, 'Only files can be deleted from cloud storage')
+  let item: ItemRow
+  try {
+    item = await requireItem(env, user, itemId)
+  } catch (cause) {
+    if (cause instanceof HttpError && cause.status === 404) return
+    throw cause
+  }
+  if (item.item_kind === 'folder') {
+    if (item.status !== 'complete') throw new HttpError(409, 'Folder is not ready to be deleted')
+    if (!item.parent_indexed) {
+      throw new HttpError(409, 'Folder deletion is blocked until encrypted parent links have been indexed')
+    }
+    const unindexed = await selectRows<{ id: string }>(
+      env,
+      user,
+      `cloud_vault_items?owner_id=eq.${user.id}&parent_indexed=eq.false&select=id`,
+    )
+    if (unindexed.length) {
+      throw new HttpError(409, 'Folder deletion is blocked until encrypted parent links have been indexed')
+    }
+    const children = await selectRows<{ id: string }>(
+      env,
+      user,
+      `cloud_vault_items?owner_id=eq.${user.id}&parent_id=eq.${itemId}&select=id`,
+    )
+    if (children.length) throw new HttpError(409, 'Only empty folders can be deleted')
+    const deleted = await supabase(env, user, `cloud_vault_items?id=eq.${itemId}&owner_id=eq.${user.id}`, {
+      method: 'DELETE',
+      headers: { Prefer: 'return=representation' },
+    }).then((response) => response.json() as Promise<Array<{ id: string }>>)
+    if (!deleted.length) {
+      const current = await selectRows<{ id: string }>(
+        env,
+        user,
+        `cloud_vault_items?id=eq.${itemId}&owner_id=eq.${user.id}&select=id`,
+      )
+      if (current.length) throw new HttpError(409, 'Folder is not empty or deletion is not permitted')
+    }
+    return
+  }
+  if (item.item_kind !== 'file') throw new HttpError(400, 'Only files and folders can be deleted from cloud storage')
   if (item.status === 'uploading') throw new HttpError(409, 'An unfinished upload must be cancelled instead')
   if (item.status === 'complete') {
-    await supabase(env, user, `cloud_vault_items?id=eq.${itemId}&owner_id=eq.${user.id}`, {
+    const marked = await supabase(env, user, `cloud_vault_items?id=eq.${itemId}&owner_id=eq.${user.id}&status=eq.complete`, {
       method: 'PATCH',
-      headers: { Prefer: 'return=minimal' },
+      headers: { Prefer: 'return=representation' },
       body: JSON.stringify({ status: 'deleting', updated_at: new Date().toISOString() }),
-    })
+    }).then((response) => response.json() as Promise<Array<{ id: string }>>)
+    if (!marked.length) {
+      const current = await requireItem(env, user, itemId)
+      if (current.status !== 'deleting') throw new HttpError(409, 'File deletion could not be started; no objects were removed')
+    }
   }
   const chunks = await listChunks(env, user, itemId)
   if (chunks.length) await deleteObjects(env, chunks.map((chunk) => chunk.object_key))
-  await supabase(env, user, `cloud_vault_items?id=eq.${itemId}&owner_id=eq.${user.id}`, {
+  const deleted = await supabase(env, user, `cloud_vault_items?id=eq.${itemId}&owner_id=eq.${user.id}`, {
     method: 'DELETE',
-    headers: { Prefer: 'return=minimal' },
-  })
+    headers: { Prefer: 'return=representation' },
+  }).then((response) => response.json() as Promise<Array<{ id: string }>>)
+  if (!deleted.length) {
+    const remaining = await selectRows<{ id: string }>(
+      env,
+      user,
+      `cloud_vault_items?id=eq.${itemId}&owner_id=eq.${user.id}&select=id`,
+    )
+    if (remaining.length) {
+      throw new HttpError(502, 'Encrypted objects were removed but the database record remains; retry deletion to finish')
+    }
+  }
 }
 
 async function route(request: Request, env: CloudEnv, user: AuthenticatedUser): Promise<Response> {
@@ -375,10 +488,18 @@ async function route(request: Request, env: CloudEnv, user: AuthenticatedUser): 
     return new Response(null, { status: 204 })
   }
   if (path === 'items' && method === 'GET') {
+    const rows = await selectRows<CloudListRow>(
+      env,
+      user,
+      `cloud_vault_items?owner_id=eq.${user.id}&select=id,item_kind,status,parent_id,parent_indexed,encrypted_metadata,metadata_iv,chunk_count,chunk_size,data_length,created_at,updated_at&order=updated_at.desc`,
+    )
+    return responseJson(rows.filter((item) => item.status === 'complete' || item.status === 'deleting'))
+  }
+  if (path === 'items/unindexed' && method === 'GET') {
     const rows = await selectRows<unknown>(
       env,
       user,
-      `cloud_vault_items?owner_id=eq.${user.id}&status=eq.complete&select=id,item_kind,encrypted_metadata,metadata_iv,chunk_count,chunk_size,data_length,created_at,updated_at&order=updated_at.desc`,
+      `cloud_vault_items?owner_id=eq.${user.id}&parent_indexed=eq.false&select=id,item_kind,status,parent_id,parent_indexed,encrypted_metadata,metadata_iv,chunk_count,chunk_size,data_length,created_at,updated_at`,
     )
     return responseJson(rows)
   }
@@ -386,21 +507,26 @@ async function route(request: Request, env: CloudEnv, user: AuthenticatedUser): 
     const body = await readJson(request)
     if (body.item_kind !== 'folder') throw new HttpError(400, 'Only encrypted folders can be created here')
     const id = assertUuid(typeof body.id === 'string' ? body.id : undefined)
+    const parentId = readParentId(body, id)
+    await assertParentFolder(env, user, parentId)
     const encryptedMetadata = assertBase64(body.encrypted_metadata)
     const metadataIv = assertBase64(body.metadata_iv, 12)
     const existing = await selectRows<{
       item_kind: string
       status: string
+      parent_id: string | null
+      parent_indexed: boolean
       encrypted_metadata: string
       metadata_iv: string
     }>(
       env,
       user,
-      `cloud_vault_items?id=eq.${id}&owner_id=eq.${user.id}&select=item_kind,status,encrypted_metadata,metadata_iv`,
+      `cloud_vault_items?id=eq.${id}&owner_id=eq.${user.id}&select=item_kind,status,parent_id,parent_indexed,encrypted_metadata,metadata_iv`,
     )
     if (existing[0]) {
       const current = existing[0]
       if (current.item_kind === 'folder' && current.status === 'complete'
+        && current.parent_indexed && current.parent_id === parentId
         && current.encrypted_metadata === encryptedMetadata && current.metadata_iv === metadataIv) {
         return new Response(null, { status: 200 })
       }
@@ -410,6 +536,8 @@ async function route(request: Request, env: CloudEnv, user: AuthenticatedUser): 
       id,
       owner_id: user.id,
       item_kind: 'folder',
+      parent_id: parentId,
+      parent_indexed: true,
       encrypted_metadata: encryptedMetadata,
       metadata_iv: metadataIv,
       status: 'complete',
@@ -427,6 +555,8 @@ async function route(request: Request, env: CloudEnv, user: AuthenticatedUser): 
   if (path === 'uploads' && method === 'POST') {
     const body = await readJson(request)
     const id = assertUuid(typeof body.id === 'string' ? body.id : undefined)
+    const parentId = readParentId(body, id)
+    await assertParentFolder(env, user, parentId)
     if (body.item_kind !== 'file' || !Number.isSafeInteger(body.chunk_count)
       || (body.chunk_count as number) < 1 || (body.chunk_count as number) > MAX_CHUNKS
       || body.chunk_size !== CHUNK_SIZE || !Number.isSafeInteger(body.data_length)
@@ -439,6 +569,8 @@ async function route(request: Request, env: CloudEnv, user: AuthenticatedUser): 
     const existing = await selectRows<{
       item_kind: string
       status: string
+      parent_id: string | null
+      parent_indexed: boolean
       encrypted_metadata: string
       metadata_iv: string
       chunk_count: number
@@ -447,11 +579,12 @@ async function route(request: Request, env: CloudEnv, user: AuthenticatedUser): 
     }>(
       env,
       user,
-      `cloud_vault_items?id=eq.${id}&owner_id=eq.${user.id}&select=item_kind,status,encrypted_metadata,metadata_iv,chunk_count,chunk_size,data_length`,
+      `cloud_vault_items?id=eq.${id}&owner_id=eq.${user.id}&select=item_kind,status,parent_id,parent_indexed,encrypted_metadata,metadata_iv,chunk_count,chunk_size,data_length`,
     )
     if (existing[0]) {
       const current = existing[0]
       if (current.item_kind === 'file' && current.status === 'uploading'
+        && current.parent_indexed && current.parent_id === parentId
         && current.encrypted_metadata === encryptedMetadata && current.metadata_iv === metadataIv
         && current.chunk_count === body.chunk_count && current.chunk_size === body.chunk_size
         && Number(current.data_length) === Number(body.data_length)) {
@@ -466,6 +599,8 @@ async function route(request: Request, env: CloudEnv, user: AuthenticatedUser): 
         id,
         owner_id: user.id,
         item_kind: 'file',
+        parent_id: parentId,
+        parent_indexed: true,
         encrypted_metadata: encryptedMetadata,
         metadata_iv: metadataIv,
         status: 'uploading',
@@ -475,6 +610,36 @@ async function route(request: Request, env: CloudEnv, user: AuthenticatedUser): 
       }),
     })
     return new Response(null, { status: 201 })
+  }
+
+  const parentIndex = path.match(/^items\/([0-9a-f-]+)\/parent$/i)
+  if (parentIndex && method === 'PATCH') {
+    const itemId = assertUuid(parentIndex[1])
+    const body = await readJson(request)
+    const parentId = readParentId(body, itemId)
+    await assertParentFolder(env, user, parentId)
+    const item = await requireItem(env, user, itemId)
+    if (item.parent_indexed) {
+      if (item.parent_id === parentId) return new Response(null, { status: 204 })
+      throw new HttpError(409, 'An indexed parent relationship cannot be changed')
+    }
+    const response = await supabase(
+      env,
+      user,
+      `cloud_vault_items?id=eq.${itemId}&owner_id=eq.${user.id}&parent_indexed=eq.false`,
+      {
+        method: 'PATCH',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify({ parent_id: parentId, parent_indexed: true }),
+      },
+    )
+    const changed = await response.json() as unknown[]
+    if (!changed.length) {
+      const current = await requireItem(env, user, itemId)
+      if (current.parent_indexed && current.parent_id === parentId) return new Response(null, { status: 204 })
+      throw new HttpError(409, 'The encrypted parent relationship could not be indexed')
+    }
+    return new Response(null, { status: 204 })
   }
 
   const chunkRoute = path.match(/^uploads\/([0-9a-f-]+)\/chunks\/([0-9]+)$/i)
@@ -577,7 +742,7 @@ async function route(request: Request, env: CloudEnv, user: AuthenticatedUser): 
     const items = await selectRows<ItemRow>(
       env,
       user,
-      `cloud_vault_items?id=eq.${itemId}&owner_id=eq.${user.id}&select=id,item_kind,status,chunk_count,chunk_size,data_length`,
+      `cloud_vault_items?id=eq.${itemId}&owner_id=eq.${user.id}&select=id,item_kind,status,parent_id,parent_indexed,chunk_count,chunk_size,data_length`,
     )
     const item = items[0]
     if (!item) return new Response(null, { status: 204 })

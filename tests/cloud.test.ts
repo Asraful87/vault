@@ -22,6 +22,10 @@ import { randomBytes } from '../src/lib/crypto.ts'
 const ownerId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const otherId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const itemId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+const folderId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+const childFolderId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+const nestedFolderId = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
+const childFileId = '99999999-9999-4999-8999-999999999999'
 
 test('cloud key password change and recovery preserve encrypted metadata', async () => {
   const created = await createCloudKey('Correct horse battery staple 73!', ownerId)
@@ -99,11 +103,16 @@ function createWorkerHarness() {
   const objects = new Map<string, ArrayBuffer>()
   let authenticatedUserId = ownerId
   let databaseRequests = 0
+  let authRequests = 0
+  let failNextItemDelete = false
   const originalFetch = globalThis.fetch
 
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
-    if (url.pathname.endsWith('/auth/v1/user')) return Response.json({ id: authenticatedUserId })
+    if (url.pathname.endsWith('/auth/v1/user')) {
+      authRequests += 1
+      return Response.json({ id: authenticatedUserId })
+    }
     databaseRequests += 1
     const table = url.pathname.split('/rest/v1/')[1]
     const rows = tables.get(table)
@@ -130,16 +139,28 @@ function createWorkerHarness() {
       const changed = rows.filter(matches)
       const body = JSON.parse(String(init?.body)) as DatabaseRow
       for (const row of changed) Object.assign(row, body)
-      return new Response(init?.headers && new Headers(init.headers).get('Prefer') === 'return=representation'
-        ? JSON.stringify(changed)
-        : null, { status: 200 })
+      return init?.headers && new Headers(init.headers).get('Prefer') === 'return=representation'
+        ? Response.json(changed)
+        : new Response(null, { status: 200 })
     }
     if (method === 'DELETE') {
       const removed = rows.filter(matches)
+      if (table === 'cloud_vault_items' && failNextItemDelete) {
+        failNextItemDelete = false
+        return Response.json({ error: 'simulated database failure' }, { status: 500 })
+      }
+      if (table === 'cloud_vault_items' && removed.some((row) => row.item_kind === 'folder'
+        && (rows.some((child) => child.owner_id === row.owner_id && child.parent_id === row.id)
+          || rows.some((unindexed) => unindexed.owner_id === row.owner_id && unindexed.parent_indexed !== true)))) {
+        return Response.json({ error: 'folder is not empty or parent index is incomplete' }, { status: 403 })
+      }
       tables.set(table, rows.filter((row) => !matches(row)))
       if (table === 'cloud_vault_items') {
         const ids = new Set(removed.map((row) => row.id))
         tables.set('cloud_vault_chunks', (tables.get('cloud_vault_chunks') ?? []).filter((row) => !ids.has(row.item_id)))
+      }
+      if (init?.headers && new Headers(init.headers).get('Prefer') === 'return=representation') {
+        return Response.json(removed)
       }
       return new Response(null, { status: 204 })
     }
@@ -167,10 +188,19 @@ function createWorkerHarness() {
     tables,
     objects,
     setUser(id: string) { authenticatedUserId = id },
+    failNextItemDelete() { failNextItemDelete = true },
     get databaseRequests() { return databaseRequests },
-    async request(path: string, method = 'GET', body?: BodyInit, contentType?: string) {
+    get authRequests() { return authRequests },
+    async request(
+      path: string,
+      method = 'GET',
+      body?: BodyInit,
+      contentType?: string,
+      expectedSupabaseUrl: string | null = env.SUPABASE_URL,
+    ) {
       const headers = new Headers({ Authorization: 'Bearer test-access-token' })
       headers.set('CF-Connecting-IP', '192.0.2.77')
+      if (expectedSupabaseUrl) headers.set('X-Vault-Supabase-URL', expectedSupabaseUrl)
       if (contentType) headers.set('Content-Type', contentType)
       return onRequest({
         request: new Request(`https://vault.test/api/cloud${path}`, { method, headers, body }),
@@ -181,6 +211,23 @@ function createWorkerHarness() {
   }
 }
 
+test('cloud Worker rejects requests when the runtime Supabase project differs from the frontend build', async () => {
+  const harness = createWorkerHarness()
+  try {
+    const response = await harness.request('/items', 'GET', undefined, undefined, 'https://production.supabase.co')
+    assert.equal(response.status, 503)
+    assert.equal(harness.authRequests, 0)
+    assert.equal(harness.databaseRequests, 0)
+
+    const missingProject = await harness.request('/items', 'GET', undefined, undefined, null)
+    assert.equal(missingProject.status, 503)
+    assert.equal(harness.authRequests, 0)
+    assert.equal(harness.databaseRequests, 0)
+  } finally {
+    harness.restoreFetch()
+  }
+})
+
 test('cloud Worker stores only encrypted chunks, rejects conflicts, and serves the same ciphertext back', async () => {
   const harness = createWorkerHarness()
   try {
@@ -189,6 +236,7 @@ test('cloud Worker stores only encrypted chunks, rejects conflicts, and serves t
     const started = await harness.request('/uploads', 'POST', JSON.stringify({
       id: itemId,
       item_kind: 'file',
+      parent_id: null,
       encrypted_metadata: metadata,
       metadata_iv: metadataIv,
       chunk_count: 1,
@@ -217,6 +265,7 @@ test('cloud Worker stores only encrypted chunks, rejects conflicts, and serves t
     const conflict = await harness.request('/uploads', 'POST', JSON.stringify({
       id: itemId,
       item_kind: 'file',
+      parent_id: null,
       encrypted_metadata: btoa('different metadata'),
       metadata_iv: metadataIv,
       chunk_count: 1,
@@ -229,6 +278,124 @@ test('cloud Worker stores only encrypted chunks, rejects conflicts, and serves t
     assert.equal(deleted.status, 204)
     assert.equal(harness.objects.size, 0)
     assert.equal(harness.tables.get('cloud_vault_items')?.length, 0)
+  } finally {
+    harness.restoreFetch()
+  }
+})
+
+test('cloud Worker refuses direct deletion of folders with nested folders or files', async () => {
+  const harness = createWorkerHarness()
+  try {
+    const metadata = btoa('encrypted folder metadata')
+    const metadataIv = btoa(String.fromCharCode(...new Uint8Array(12)))
+    for (const [id, parentId] of [[folderId, null], [childFolderId, folderId], [nestedFolderId, childFolderId]] as const) {
+      const created = await harness.request('/items', 'POST', JSON.stringify({
+        id,
+        item_kind: 'folder',
+        parent_id: parentId,
+        encrypted_metadata: metadata,
+        metadata_iv: metadataIv,
+      }), 'application/json')
+      assert.equal(created.status, 201)
+    }
+    const upload = await harness.request('/uploads', 'POST', JSON.stringify({
+      id: childFileId,
+      item_kind: 'file',
+      parent_id: nestedFolderId,
+      chunk_count: 1,
+      chunk_size: 4 * 1024 * 1024,
+      data_length: 1,
+      encrypted_metadata: metadata,
+      metadata_iv: metadataIv,
+    }), 'application/json')
+    assert.equal(upload.status, 201)
+    assert.equal((await harness.request(`/uploads/${childFileId}/chunks/0`, 'PUT', new Uint8Array(17))).status, 201)
+    assert.equal((await harness.request(`/uploads/${childFileId}/complete`, 'POST', '{}', 'application/json')).status, 204)
+
+    assert.equal((await harness.request(`/items/${folderId}`, 'DELETE')).status, 409)
+    assert.equal((await harness.request(`/items/${childFolderId}`, 'DELETE')).status, 409)
+    assert.equal(harness.objects.size, 1)
+
+    assert.equal((await harness.request(`/items/${childFileId}`, 'DELETE')).status, 204)
+    assert.equal((await harness.request(`/items/${nestedFolderId}`, 'DELETE')).status, 204)
+    assert.equal((await harness.request(`/items/${childFolderId}`, 'DELETE')).status, 204)
+    assert.equal((await harness.request(`/items/${folderId}`, 'DELETE')).status, 204)
+    assert.equal(harness.tables.get('cloud_vault_items')?.length, 0)
+    assert.equal(harness.objects.size, 0)
+  } finally {
+    harness.restoreFetch()
+  }
+})
+
+test('cloud Worker backfills legacy parent indexes and blocks deletion while any item is unindexed', async () => {
+  const harness = createWorkerHarness()
+  try {
+    const metadata = btoa('encrypted folder metadata')
+    const metadataIv = btoa(String.fromCharCode(...new Uint8Array(12)))
+    assert.equal((await harness.request('/items', 'POST', JSON.stringify({
+      id: folderId,
+      item_kind: 'folder',
+      parent_id: null,
+      encrypted_metadata: metadata,
+      metadata_iv: metadataIv,
+    }), 'application/json')).status, 201)
+
+    harness.tables.get('cloud_vault_items')?.push({
+      id: childFolderId,
+      owner_id: ownerId,
+      item_kind: 'folder',
+      parent_id: null,
+      parent_indexed: false,
+      encrypted_metadata: metadata,
+      metadata_iv: metadataIv,
+      status: 'complete',
+      chunk_count: 0,
+      chunk_size: 0,
+      data_length: 0,
+    })
+    assert.equal((await harness.request(`/items/${folderId}`, 'DELETE')).status, 409)
+    assert.equal((await harness.request(`/items/${childFolderId}/parent`, 'PATCH', JSON.stringify({
+      parent_id: folderId,
+    }), 'application/json')).status, 204)
+    assert.equal((await harness.request(`/items/${folderId}`, 'DELETE')).status, 409)
+    assert.equal((await harness.request(`/items/${childFolderId}`, 'DELETE')).status, 204)
+    assert.equal((await harness.request(`/items/${folderId}`, 'DELETE')).status, 204)
+  } finally {
+    harness.restoreFetch()
+  }
+})
+
+test('cloud Worker keeps failed file deletions retryable after R2 objects were removed', async () => {
+  const harness = createWorkerHarness()
+  try {
+    const metadata = btoa('encrypted file metadata')
+    const metadataIv = btoa(String.fromCharCode(...new Uint8Array(12)))
+    assert.equal((await harness.request('/uploads', 'POST', JSON.stringify({
+      id: itemId,
+      item_kind: 'file',
+      parent_id: null,
+      chunk_count: 1,
+      chunk_size: 4 * 1024 * 1024,
+      data_length: 1,
+      encrypted_metadata: metadata,
+      metadata_iv: metadataIv,
+    }), 'application/json')).status, 201)
+    assert.equal((await harness.request(`/uploads/${itemId}/chunks/0`, 'PUT', new Uint8Array(17))).status, 201)
+    assert.equal((await harness.request(`/uploads/${itemId}/complete`, 'POST', '{}', 'application/json')).status, 204)
+
+    harness.failNextItemDelete()
+    const failed = await harness.request(`/items/${itemId}`, 'DELETE')
+    assert.equal(failed.status, 502)
+    assert.equal(harness.objects.size, 0)
+    assert.equal(harness.tables.get('cloud_vault_items')?.[0]?.status, 'deleting')
+    assert.equal(harness.tables.get('cloud_vault_chunks')?.length, 1)
+
+    const pending = await harness.request('/items')
+    assert.equal((await pending.json() as Array<{ id: string; status: string }>)[0]?.status, 'deleting')
+    assert.equal((await harness.request(`/items/${itemId}`, 'DELETE')).status, 204)
+    assert.equal(harness.tables.get('cloud_vault_items')?.length, 0)
+    assert.equal(harness.tables.get('cloud_vault_chunks')?.length, 0)
+    assert.equal(harness.objects.size, 0)
   } finally {
     harness.restoreFetch()
   }

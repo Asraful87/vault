@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,6 +13,8 @@ import {
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const target = process.argv[2]
+const markerFile = join(root, '.vault-deployment-target')
+rmSync(markerFile, { force: true })
 const envFile = target === 'local'
   ? '.env.local'
   : target === 'preview'
@@ -29,12 +31,13 @@ const selectedValues = parseEnvContent(readFileSync(join(root, envFile), 'utf8')
 const environment = { ...process.env, ...selectedValues }
 const wranglerConfig = readFileSync(join(root, 'wrangler.toml'), 'utf8')
 const mode = target === 'local' ? 'development' : target
+environment.VAULT_DEPLOY_TARGET = target
+environment.VITE_VAULT_ENV = target
 
 if (target !== 'production') {
   const required = ['VITE_SUPABASE_URL', 'VITE_SUPABASE_PUBLISHABLE_KEY']
   const missing = required.filter((key) => !environment[key]?.trim())
   if (missing.length) throw new Error(`${target} build blocked: missing ${missing.join(', ')} in ${envFile}.`)
-  environment.VITE_VAULT_ENV = target
   if (target === 'preview') {
     const developmentRuntimeFile = join(root, '.dev.vars')
     if (!existsSync(developmentRuntimeFile)) {
@@ -55,8 +58,6 @@ if (target !== 'production') {
   }
   assertProductionEnvironmentSeparation(selectedValues, development)
   const productionBucket = assertProductionR2Bucket(wranglerConfig)
-  environment.VAULT_DEPLOY_TARGET = 'production'
-  environment.VITE_VAULT_ENV = 'production'
   validateProductionBuildEnvironment(environment, wranglerConfig)
   assertCloudResourceExists('r2', ['bucket', 'list'], productionBucket)
   assertProductionSecretsExist()
@@ -93,7 +94,7 @@ function assertProductionSecretsExist() {
 
 for (const [script, args] of [
   [join(root, 'node_modules', 'typescript', 'bin', 'tsc'), ['-b']],
-  [join(root, 'node_modules', 'vite', 'bin', 'vite.js'), ['build', '--mode', mode]],
+  [join(root, 'node_modules', 'vite', 'bin', 'vite.js'), ['build', '--mode', mode, '--outDir', 'dist']],
 ]) {
   const result = spawnSync(process.execPath, [script, ...args], {
     cwd: root,
@@ -118,3 +119,5 @@ if (target === 'preview') {
   }
   console.log('Preview bundle configuration verified (values redacted).')
 }
+
+writeFileSync(markerFile, `${target}\n`, 'utf8')

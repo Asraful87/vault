@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react'
 import { createClient, type Session, type SupabaseClient } from '@supabase/supabase-js'
 import { ArrowLeft, Cloud, Download, File as FileIcon, Folder, FolderPlus, LockKeyhole, LogOut, RefreshCw, Trash2, Upload } from 'lucide-react'
-import { cloudBinary, cloudJson, createCloudConfig, fetchCloudConfig, listCloudItems, recoverCloudConfig, type CloudApiItem } from '../lib/cloudApi'
+import { cloudBinary, cloudJson, createCloudConfig, fetchCloudConfig, indexCloudItemParent, listCloudItems, listUnindexedCloudItems, recoverCloudConfig, type CloudApiItem } from '../lib/cloudApi'
 import { readEncryptedBackup } from '../lib/backup'
 import {
   CLOUD_CHUNK_SIZE,
@@ -156,6 +156,14 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
 
   async function loadItems(token: string, ownerId: string, key: CryptoKey): Promise<DecryptedItem[]> {
     const records = await listCloudItems(token)
+    const unindexed = await listUnindexedCloudItems(token)
+    const knownItems = new Map([...records, ...unindexed].map((record) => [record.id, record]))
+    for (const record of unindexed) {
+      const metadata = await decryptCloudMetadata(key, ownerId, record.id, record.item_kind, record.encrypted_metadata, record.metadata_iv)
+      const parentId = metadata.parentId ?? null
+      if (parentId && knownItems.get(parentId)?.item_kind !== 'folder') continue
+      await indexCloudItemParent(token, record.id, parentId)
+    }
     return Promise.all(records.map(async (record) => ({
       record,
       metadata: await decryptCloudMetadata(
@@ -347,7 +355,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
       const encrypted = await encryptCloudMetadata(cloudKey, session.user.id, id, metadata)
       await cloudJson<void>('items', session.access_token, {
         method: 'POST',
-        body: JSON.stringify({ id, item_kind: 'folder', ...encrypted }),
+        body: JSON.stringify({ id, item_kind: 'folder', parent_id: metadata.parentId ?? null, ...encrypted }),
       })
       setItems(await loadItems(session.access_token, session.user.id, cloudKey))
       setFolderName('')
@@ -403,6 +411,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
         body: JSON.stringify({
           id,
           item_kind: 'file',
+          parent_id: parentId ?? null,
           chunk_count: chunkCount,
           chunk_size: CLOUD_CHUNK_SIZE,
           data_length: file.size,
@@ -521,7 +530,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
         const encrypted = await encryptCloudMetadata(cloudKey, session.user.id, id, metadata)
         await cloudJson<void>('items', session.access_token, {
           method: 'POST',
-          body: JSON.stringify({ id, item_kind: 'folder', ...encrypted }),
+          body: JSON.stringify({ id, item_kind: 'folder', parent_id: parentId ?? null, ...encrypted }),
         })
       }
 
@@ -571,7 +580,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
   }
 
   async function downloadFile(item: DecryptedItem) {
-    if (!session || !cloudKey || !isFileMetadata(item.metadata)) return
+    if (!session || !cloudKey || item.record.status !== 'complete' || !isFileMetadata(item.metadata)) return
     setBusy(true)
     setError('')
     let writer: CloudFileWriter | undefined
@@ -626,14 +635,40 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
 
   async function deleteFile(item: DecryptedItem) {
     if (!session || !isFileMetadata(item.metadata)) return
-    if (!window.confirm(`Permanently delete "${item.metadata.name}" from cloud storage?`)) return
+    if (item.record.status !== 'deleting'
+      && !window.confirm(`Permanently delete "${item.metadata.name}" from cloud storage?`)) return
     setBusy(true)
     setError('')
     try {
       await cloudJson<void>(`items/${item.record.id}`, session.access_token, { method: 'DELETE' })
       setItems((current) => current.filter((entry) => entry.record.id !== item.record.id))
     } catch (cause) {
-      setError(errorMessage(cause, 'Could not delete the cloud file'))
+      const deletionError = errorMessage(cause, 'Could not delete the cloud file')
+      try {
+        setItems(await loadItems(session.access_token, session.user.id, cloudKey))
+        setError(deletionError)
+      } catch (refreshCause) {
+        setError(`${deletionError}. Could not refresh the pending deletion state: ${errorMessage(refreshCause, 'refresh failed')}`)
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function deleteFolder(item: DecryptedItem) {
+    if (!session || !isFolderMetadata(item.metadata)) return
+    if (items.some((child) => child.metadata.parentId === item.record.id)) {
+      setError('Only empty folders can be deleted. Move or delete their contents first.')
+      return
+    }
+    if (!window.confirm(`Permanently delete empty folder "${item.metadata.name}" from cloud storage?`)) return
+    setBusy(true)
+    setError('')
+    try {
+      await cloudJson<void>(`items/${item.record.id}`, session.access_token, { method: 'DELETE' })
+      setItems((current) => current.filter((entry) => entry.record.id !== item.record.id))
+    } catch (cause) {
+      setError(errorMessage(cause, 'Could not delete the cloud folder'))
     } finally {
       setBusy(false)
     }
@@ -727,6 +762,9 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
       const token = (await client.auth.getSession()).data.session?.access_token
       if (!token) throw new Error('Sign-in expired before backup could start')
       const itemsToBackUp = await listCloudItems(token)
+      if (itemsToBackUp.some((item) => item.status === 'deleting')) {
+        throw new Error('Finish pending cloud deletions before exporting a backup')
+      }
       const chunkManifest: Record<string, CloudBackupChunk[]> = {}
       let totalChunks = itemsToBackUp.reduce((total, item) => total + item.chunk_count, 0)
       let completeChunks = 0
@@ -845,6 +883,9 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
       const token = authenticated.session?.access_token
       if (!token) throw new Error('Sign-in expired before backup restore could start')
       const currentItems = await listCloudItems(token)
+      if (currentItems.some((item) => item.status === 'deleting')) {
+        throw new Error('Finish pending cloud deletions before restoring a backup')
+      }
       const parsed = await readCloudBackupManifest(backupFile, backupRestoreCode, session.user.id)
       const backupItemIds = new Set<string>()
       for (const record of parsed.manifest.items) {
@@ -938,13 +979,14 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
       setConfig(recovered.config)
       setRecoveryCodeToSave(recovered.recoveryCode)
       setNotice('Restoring encrypted backup. Keep this page open until all chunks finish.')
-      for (const { record } of foldersToRestore) {
+      for (const { record, metadata } of foldersToRestore) {
         if (existingById.has(record.id)) continue
         await cloudJson<void>('items', token, {
           method: 'POST',
           body: JSON.stringify({
             id: record.id,
             item_kind: 'folder',
+            parent_id: metadata.parentId ?? null,
             encrypted_metadata: record.encrypted_metadata,
             metadata_iv: record.metadata_iv,
           }),
@@ -955,7 +997,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
       const chunkTotal = filesToRestore.reduce((total, item) => total + item.record.chunk_count, 0)
       if (chunkTotal > 0) setProgress({ done: 0, total: chunkTotal })
       else setProgress(null)
-      for (const { record } of filesToRestore) {
+      for (const { record, metadata } of filesToRestore) {
         const existing = existingById.get(record.id)
         if (!existing) {
           await cloudJson<void>('uploads', token, {
@@ -963,6 +1005,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
             body: JSON.stringify({
               id: record.id,
               item_kind: 'file',
+              parent_id: metadata.parentId ?? null,
               chunk_count: record.chunk_count,
               chunk_size: record.chunk_size,
               data_length: record.data_length,
@@ -1012,8 +1055,8 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
 
   const folders = useMemo(() => items.filter((item) => isFolderMetadata(item.metadata)), [items])
   const files = useMemo(() => items.filter((item) => isFileMetadata(item.metadata)), [items])
-  const visibleFolders = folders.filter((item) => item.metadata.parentId === activeFolderId)
-  const visibleFiles = files.filter((item) => item.metadata.parentId === activeFolderId)
+  const visibleFolders = folders.filter((item) => (item.metadata.parentId ?? null) === activeFolderId)
+  const visibleFiles = files.filter((item) => (item.metadata.parentId ?? null) === activeFolderId)
   const activeFolder = folders.find((item) => item.record.id === activeFolderId)
 
   if (!client) {
@@ -1090,7 +1133,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
           <div>
             <p className="cloud-eyebrow">ENCRYPTED CLOUD STORAGE</p>
             <h1>{activeFolder?.metadata.name ?? 'Cloud files'}</h1>
-            <p>Names and folder relationships are encrypted in your browser. Files are encrypted before upload.</p>
+            <p>Names and file contents are encrypted before upload. Opaque parent references are indexed to protect non-empty folders from deletion.</p>
           </div>
           <div className="cloud-actions">
             <button className="cloud-secondary" onClick={() => setShowFolderForm((current) => !current)} disabled={busy}><FolderPlus size={16} />New folder</button>
@@ -1174,15 +1217,18 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
         {activeFolderId && <button className="cloud-back cloud-folder-back" onClick={() => setActiveFolderId(activeFolder?.metadata.parentId ?? null)}><ArrowLeft size={15} />Back to parent folder</button>}
         <section className="cloud-list" aria-label="Cloud files and folders">
           {visibleFolders.map((item) => isFolderMetadata(item.metadata) && (
-            <button className="cloud-row cloud-folder-row" key={item.record.id} onClick={() => setActiveFolderId(item.record.id)}>
-              <Folder size={18} /><span><strong>{item.metadata.name}</strong><small>Folder</small></span><span className="cloud-row-action">Open</span>
-            </button>
+            <article className="cloud-row cloud-folder-row" key={item.record.id}>
+              <button className="cloud-folder-open" onClick={() => setActiveFolderId(item.record.id)}>
+                <Folder size={18} /><span><strong>{item.metadata.name}</strong><small>Folder</small></span><span className="cloud-row-action">Open</span>
+              </button>
+              <button className="cloud-icon-action danger" onClick={() => void deleteFolder(item)} disabled={busy} aria-label={`Delete folder ${item.metadata.name}`}><Trash2 size={17} /></button>
+            </article>
           ))}
           {visibleFiles.map((item) => isFileMetadata(item.metadata) && (
             <article className="cloud-row" key={item.record.id}>
-              <FileIcon size={18} /><span><strong>{item.metadata.name}</strong><small>{(item.metadata.bytes / 1024 / 1024).toFixed(2)} MB · {new Date(item.metadata.modified).toLocaleString()}</small></span>
-              <button className="cloud-icon-action" onClick={() => void downloadFile(item)} disabled={busy} aria-label={`Download ${item.metadata.name}`}><Download size={17} /></button>
-              <button className="cloud-icon-action danger" onClick={() => void deleteFile(item)} disabled={busy} aria-label={`Delete ${item.metadata.name}`}><Trash2 size={17} /></button>
+              <FileIcon size={18} /><span><strong>{item.metadata.name}</strong><small>{item.record.status === 'deleting' ? 'Deletion pending · retry to finish' : `${(item.metadata.bytes / 1024 / 1024).toFixed(2)} MB · ${new Date(item.metadata.modified).toLocaleString()}`}</small></span>
+              {item.record.status === 'complete' && <button className="cloud-icon-action" onClick={() => void downloadFile(item)} disabled={busy} aria-label={`Download ${item.metadata.name}`}><Download size={17} /></button>}
+              <button className="cloud-icon-action danger" onClick={() => void deleteFile(item)} disabled={busy} aria-label={item.record.status === 'deleting' ? `Retry deletion of ${item.metadata.name}` : `Delete ${item.metadata.name}`} title={item.record.status === 'deleting' ? 'Retry pending deletion' : 'Delete file'}><Trash2 size={17} /></button>
             </article>
           ))}
           {visibleFolders.length === 0 && visibleFiles.length === 0 && <div className="cloud-empty"><Cloud size={24} /><strong>This folder is empty</strong><span>Upload encrypted files or create a folder.</span></div>}

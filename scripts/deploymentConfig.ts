@@ -1,5 +1,19 @@
 const DEV_R2_BUCKET = 'ashraful-vault-dev'
 
+function supabaseOrigin(value: string | undefined, label: string): string {
+  if (!value?.trim()) throw new Error(`${label} is required.`)
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    throw new Error(`${label} must be a valid HTTPS Supabase URL.`)
+  }
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || url.pathname !== '/') {
+    throw new Error(`${label} must be a valid HTTPS Supabase URL.`)
+  }
+  return url.origin
+}
+
 export function parseEnvContent(contents: string): Record<string, string> {
   const values: Record<string, string> = {}
   for (const line of contents.split(/\r?\n/)) {
@@ -23,8 +37,8 @@ export function assertPreviewEnvironment(
   if (missing.length) {
     throw new Error(`Preview build blocked: missing values in .env.preview.local: ${missing.join(', ')}`)
   }
-  if (!developmentRuntime.SUPABASE_URL
-    || preview.VITE_SUPABASE_URL.replace(/\/$/, '') !== developmentRuntime.SUPABASE_URL.replace(/\/$/, '')
+  if (supabaseOrigin(preview.VITE_SUPABASE_URL, 'Preview VITE_SUPABASE_URL')
+      !== supabaseOrigin(developmentRuntime.SUPABASE_URL, 'Preview SUPABASE_URL')
     || !developmentRuntime.SUPABASE_PUBLISHABLE_KEY
     || preview.VITE_SUPABASE_PUBLISHABLE_KEY !== developmentRuntime.SUPABASE_PUBLISHABLE_KEY) {
     throw new Error('Preview build blocked: frontend settings must match the development Pages Function project.')
@@ -75,11 +89,23 @@ export function assertProductionEnvironmentSeparation(
   development: Record<string, string>,
 ): void {
   const developmentUrl = development.VITE_SUPABASE_URL || production.VITE_DEVELOPMENT_SUPABASE_URL
-  if (production.VITE_SUPABASE_URL && production.VITE_SUPABASE_URL === developmentUrl) {
+  const productionUrl = production.VITE_SUPABASE_URL
+    ? supabaseOrigin(production.VITE_SUPABASE_URL, 'Production VITE_SUPABASE_URL')
+    : null
+  const developmentOrigin = developmentUrl
+    ? supabaseOrigin(developmentUrl, 'Development VITE_SUPABASE_URL')
+    : null
+  if (productionUrl && productionUrl === developmentOrigin) {
     throw new Error('Production is blocked: its frontend Supabase URL matches the development project.')
   }
-  if (production.SUPABASE_URL && production.SUPABASE_URL === developmentUrl) {
+  const runtimeUrl = production.SUPABASE_URL
+    ? supabaseOrigin(production.SUPABASE_URL, 'Production SUPABASE_URL')
+    : null
+  if (runtimeUrl && runtimeUrl === developmentOrigin) {
     throw new Error('Production is blocked: its Function Supabase URL matches the development project.')
+  }
+  if (productionUrl && runtimeUrl && productionUrl !== runtimeUrl) {
+    throw new Error('Production is blocked: frontend and Function Supabase URLs target different projects.')
   }
   const developmentKey = development.VITE_SUPABASE_PUBLISHABLE_KEY
     || production.VITE_DEVELOPMENT_SUPABASE_PUBLISHABLE_KEY
@@ -112,12 +138,19 @@ export function validateProductionBuildEnvironment(
   if (environment.VAULT_PRODUCTION_READY !== 'true') {
     throw new Error('Production build blocked: Production resources have not been explicitly marked ready.')
   }
-  if (environment.VITE_SUPABASE_URL === environment.VITE_DEVELOPMENT_SUPABASE_URL) {
+  const productionOrigin = supabaseOrigin(environment.VITE_SUPABASE_URL, 'Production VITE_SUPABASE_URL')
+  const developmentOrigin = supabaseOrigin(environment.VITE_DEVELOPMENT_SUPABASE_URL, 'Production VITE_DEVELOPMENT_SUPABASE_URL')
+  if (productionOrigin === developmentOrigin) {
     throw new Error('Production build blocked: the frontend Supabase URL points to the development project.')
   }
-  if (environment.SUPABASE_URL
-    && environment.SUPABASE_URL === environment.VITE_DEVELOPMENT_SUPABASE_URL) {
-    throw new Error('Production build blocked: the Function Supabase URL points to the development project.')
+  if (environment.SUPABASE_URL) {
+    const runtimeOrigin = supabaseOrigin(environment.SUPABASE_URL, 'Production SUPABASE_URL')
+    if (runtimeOrigin === developmentOrigin) {
+      throw new Error('Production build blocked: the Function Supabase URL points to the development project.')
+    }
+    if (runtimeOrigin !== productionOrigin) {
+      throw new Error('Production build blocked: frontend and Function Supabase URLs target different projects.')
+    }
   }
   if (environment.VITE_DEVELOPMENT_SUPABASE_PUBLISHABLE_KEY
     && environment.VITE_SUPABASE_PUBLISHABLE_KEY === environment.VITE_DEVELOPMENT_SUPABASE_PUBLISHABLE_KEY) {
@@ -127,4 +160,16 @@ export function validateProductionBuildEnvironment(
     && environment.SUPABASE_PUBLISHABLE_KEY === environment.VITE_DEVELOPMENT_SUPABASE_PUBLISHABLE_KEY) {
     throw new Error('Production build blocked: the Function publishable key matches the development project.')
   }
+}
+
+export function assertDeploymentArtifact(actualTarget: string, requestedTarget: string): void {
+  if (actualTarget !== requestedTarget) {
+    throw new Error(`Deployment blocked: the build artifact is for "${actualTarget}", not "${requestedTarget}".`)
+  }
+}
+
+export function deploymentBranch(target: string): string {
+  if (target === 'preview') return 'preview'
+  if (target === 'production') return 'main'
+  throw new Error('Deployment target must be preview or production.')
 }

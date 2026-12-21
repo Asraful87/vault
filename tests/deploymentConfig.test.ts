@@ -5,6 +5,8 @@ import {
   assertPreviewEnvironment,
   assertProductionEnvironmentSeparation,
   assertProductionR2Bucket,
+  assertDeploymentArtifact,
+  deploymentBranch,
   environmentR2Bucket,
   validateProductionBuildEnvironment,
   verifyBundleContainsSettings,
@@ -38,6 +40,10 @@ test('Preview requires the dedicated settings to match the development runtime p
   assert.throws(
     () => assertPreviewEnvironment({ ...preview, VITE_SUPABASE_URL: 'https://other.supabase.co' }, runtime),
     /must match the development Pages Function project/,
+  )
+  assert.throws(
+    () => assertPreviewEnvironment({ ...preview, VITE_SUPABASE_URL: 'not-a-url' }, runtime),
+    /valid HTTPS Supabase URL/,
   )
   assert.equal(verifyBundleContainsSettings([
     `const url=${preview.VITE_SUPABASE_URL};const key=${preview.VITE_SUPABASE_PUBLISHABLE_KEY};`,
@@ -78,4 +84,26 @@ test('Production builds require explicit environment configuration and matching 
     }, productionConfig),
     /Function Supabase URL points to the development project/,
   )
+  assert.throws(
+    () => validateProductionBuildEnvironment({
+      ...env,
+      SUPABASE_URL: 'https://different-production.supabase.co',
+    }, productionConfig),
+    /frontend and Function Supabase URLs target different projects/,
+  )
+  assert.throws(
+    () => validateProductionBuildEnvironment({
+      ...env,
+      VITE_SUPABASE_URL: 'http://production.supabase.co',
+    }, productionConfig),
+    /valid HTTPS Supabase URL/,
+  )
+})
+
+test('deployment artifacts and branches require an explicit matching target', () => {
+  assert.doesNotThrow(() => assertDeploymentArtifact('preview', 'preview'))
+  assert.throws(() => assertDeploymentArtifact('local', 'production'), /not "production"/)
+  assert.equal(deploymentBranch('preview'), 'preview')
+  assert.equal(deploymentBranch('production'), 'main')
+  assert.throws(() => deploymentBranch('main'), /must be preview or production/)
 })

@@ -3,6 +3,9 @@ import type { CloudKeyConfig } from './cloudCrypto'
 export interface CloudApiItem {
   id: string
   item_kind: 'file' | 'folder'
+  status: 'uploading' | 'complete' | 'deleting'
+  parent_id: string | null
+  parent_indexed: boolean
   encrypted_metadata: string
   metadata_iv: string
   chunk_count: number
@@ -17,6 +20,8 @@ export type CloudConfigResponse = CloudKeyConfig | { exists: false }
 async function request(path: string, token: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers)
   headers.set('Authorization', `Bearer ${token}`)
+  const expectedSupabaseUrl = import.meta.env.VITE_SUPABASE_URL
+  if (expectedSupabaseUrl) headers.set('X-Vault-Supabase-URL', expectedSupabaseUrl)
   if (init.body && !(init.body instanceof ArrayBuffer) && !(init.body instanceof Blob)) {
     headers.set('Content-Type', 'application/json')
   }
@@ -61,6 +66,17 @@ export async function createCloudConfig(token: string, config: CloudKeyConfig): 
 
 export async function listCloudItems(token: string): Promise<CloudApiItem[]> {
   return cloudJson<CloudApiItem[]>('items', token)
+}
+
+export async function listUnindexedCloudItems(token: string): Promise<CloudApiItem[]> {
+  return cloudJson<CloudApiItem[]>('items/unindexed', token)
+}
+
+export async function indexCloudItemParent(token: string, itemId: string, parentId: string | null): Promise<void> {
+  await cloudJson<void>(`items/${itemId}/parent`, token, {
+    method: 'PATCH',
+    body: JSON.stringify({ parent_id: parentId }),
+  })
 }
 
 export async function refreshCloudConfig(token: string, config: CloudKeyConfig): Promise<void> {

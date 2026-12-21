@@ -6,9 +6,11 @@ import tailwindcss from '@tailwindcss/vite'
 import { validateProductionBuildEnvironment } from './scripts/deploymentConfig.ts'
 
 export default defineConfig(({ mode }) => {
-  const isProductionBuild = process.env.VAULT_DEPLOY_TARGET === 'production'
-    || (process.env.CF_PAGES === '1' && process.env.CF_PAGES_BRANCH === 'main')
-  if (isProductionBuild) {
+  const deploymentTarget = process.env.VAULT_DEPLOY_TARGET
+  if (process.env.CF_PAGES === '1' && deploymentTarget !== 'preview' && deploymentTarget !== 'production') {
+    throw new Error('Cloudflare Pages builds require an explicit Preview or Production target.')
+  }
+  if (deploymentTarget === 'production') {
     const environment = { ...loadEnv(mode, process.cwd(), ''), ...process.env }
     const wranglerConfig = readFileSync(resolve(process.cwd(), 'wrangler.toml'), 'utf8')
     validateProductionBuildEnvironment(environment, wranglerConfig)
