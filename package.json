@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite --mode local",
     "dev:cloud": "npm run build:local && wrangler pages dev dist",
-    "build": "npm run build:local",
+    "build": "node --experimental-strip-types scripts/build-target.mjs",
     "build:local": "node --experimental-strip-types scripts/build-target.mjs local",
     "build:preview": "node --experimental-strip-types scripts/build-target.mjs preview",
     "build:production": "node --experimental-strip-types scripts/build-target.mjs production",

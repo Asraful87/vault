@@ -11,5 +11,6 @@ preview_bucket_name = "ashraful-vault-dev"
 binding = "VAULT_BUCKET"
 bucket_name = "ashraful-vault-dev"
 
-[env.production]
-r2_buckets = []
+[[env.production.r2_buckets]]
+binding = "VAULT_BUCKET"
+bucket_name = "ashraful-vault-prod"

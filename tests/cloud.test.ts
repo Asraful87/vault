@@ -283,6 +283,99 @@ test('cloud Worker stores only encrypted chunks, rejects conflicts, and serves t
   }
 })
 
+test('cloud Worker creates nested folders, validates parent relationships, and ignores client-supplied owner IDs', async () => {
+  const harness = createWorkerHarness()
+  try {
+    const metadata = btoa('encrypted folder metadata')
+    const metadataIv = btoa(String.fromCharCode(...new Uint8Array(12)))
+    const invalidFolderId = '12121212-1212-4121-8121-121212121212'
+    const missingFolderId = '34343434-3434-4434-8434-343434343434'
+    for (const [id, parentId, bodyOwner] of [
+      [folderId, null, otherId],
+      [childFolderId, folderId, undefined],
+      [nestedFolderId, childFolderId, undefined],
+    ] as const) {
+      const created = await harness.request('/items', 'POST', JSON.stringify({
+        id,
+        item_kind: 'folder',
+        parent_id: parentId,
+        owner_id: bodyOwner,
+        encrypted_metadata: metadata,
+        metadata_iv: metadataIv,
+      }), 'application/json')
+      assert.equal(created.status, 201)
+    }
+    assert.deepEqual(
+      (harness.tables.get('cloud_vault_items') ?? []).map((row) => [row.id, row.parent_id, row.owner_id]),
+      [
+        [folderId, null, ownerId],
+        [childFolderId, folderId, ownerId],
+        [nestedFolderId, childFolderId, ownerId],
+      ],
+    )
+
+    const selfParent = await harness.request('/items', 'POST', JSON.stringify({
+      id: invalidFolderId,
+      item_kind: 'folder',
+      parent_id: invalidFolderId,
+      encrypted_metadata: metadata,
+      metadata_iv: metadataIv,
+    }), 'application/json')
+    assert.equal(selfParent.status, 400)
+
+    const missingParent = await harness.request('/items', 'POST', JSON.stringify({
+      id: invalidFolderId,
+      item_kind: 'folder',
+      parent_id: missingFolderId,
+      encrypted_metadata: metadata,
+      metadata_iv: metadataIv,
+    }), 'application/json')
+    assert.equal(missingParent.status, 404)
+
+    const upload = await harness.request('/uploads', 'POST', JSON.stringify({
+      id: childFileId,
+      item_kind: 'file',
+      parent_id: nestedFolderId,
+      chunk_count: 1,
+      chunk_size: 4 * 1024 * 1024,
+      data_length: 1,
+      encrypted_metadata: metadata,
+      metadata_iv: metadataIv,
+    }), 'application/json')
+    assert.equal(upload.status, 201)
+    assert.equal((await harness.request(`/uploads/${childFileId}/chunks/0`, 'PUT', new Uint8Array(17))).status, 201)
+    assert.equal((await harness.request(`/uploads/${childFileId}/complete`, 'POST', '{}', 'application/json')).status, 204)
+
+    const fileAsParent = await harness.request('/items', 'POST', JSON.stringify({
+      id: invalidFolderId,
+      item_kind: 'folder',
+      parent_id: childFileId,
+      encrypted_metadata: metadata,
+      metadata_iv: metadataIv,
+    }), 'application/json')
+    assert.equal(fileAsParent.status, 409)
+
+    const indexedReparent = await harness.request(`/items/${childFolderId}/parent`, 'PATCH', JSON.stringify({
+      parent_id: nestedFolderId,
+    }), 'application/json')
+    assert.equal(indexedReparent.status, 409)
+
+    const databaseRequestsBefore = harness.databaseRequests
+    harness.setUser(otherId)
+    assert.equal((await harness.request('/items')).status, 403)
+    assert.equal((await harness.request(`/items/${folderId}`, 'DELETE')).status, 403)
+    assert.equal(harness.databaseRequests, databaseRequestsBefore)
+
+    harness.setUser(ownerId)
+    const list = await harness.request('/items')
+    assert.equal(list.status, 200)
+    assert.equal(harness.tables.get('cloud_vault_items')?.length, 4)
+    assert.equal((harness.tables.get('cloud_vault_items') ?? []).every((row) => row.owner_id === ownerId), true)
+  } finally {
+    harness.restoreFetch()
+  }
+})
+
 test('cloud Worker refuses direct deletion of folders with nested folders or files', async () => {
   const harness = createWorkerHarness()
   try {
@@ -353,10 +446,14 @@ test('cloud Worker backfills legacy parent indexes and blocks deletion while any
       chunk_size: 0,
       data_length: 0,
     })
+    const unindexed = await harness.request('/items/unindexed')
+    assert.equal(unindexed.status, 200)
+    assert.deepEqual((await unindexed.json() as Array<{ id: string }>).map((item) => item.id), [childFolderId])
     assert.equal((await harness.request(`/items/${folderId}`, 'DELETE')).status, 409)
     assert.equal((await harness.request(`/items/${childFolderId}/parent`, 'PATCH', JSON.stringify({
       parent_id: folderId,
     }), 'application/json')).status, 204)
+    assert.deepEqual(await (await harness.request('/items/unindexed')).json(), [])
     assert.equal((await harness.request(`/items/${folderId}`, 'DELETE')).status, 409)
     assert.equal((await harness.request(`/items/${childFolderId}`, 'DELETE')).status, 204)
     assert.equal((await harness.request(`/items/${folderId}`, 'DELETE')).status, 204)

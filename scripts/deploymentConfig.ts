@@ -1,4 +1,43 @@
 const DEV_R2_BUCKET = 'ashraful-vault-dev'
+const PRODUCTION_R2_BUCKET = 'ashraful-vault-prod'
+const PRODUCTION_BRANCH = 'main'
+export const PRODUCTION_SUPABASE_ORIGIN = 'https://zbqqrgfnerqrwesfxnnl.supabase.co'
+export const DEVELOPMENT_SUPABASE_ORIGIN = 'https://yiwamyomwnejkwhpugcq.supabase.co'
+
+export type BuildTarget = 'local' | 'preview' | 'production'
+
+export function isCloudflarePagesBuild(environment: Record<string, string | undefined>): boolean {
+  return environment.CF_PAGES === '1'
+}
+
+function cloudflareBranch(environment: Record<string, string | undefined>): string {
+  const branch = environment.CF_PAGES_BRANCH?.trim()
+  if (!branch) {
+    throw new Error('Cloudflare Pages build blocked: CF_PAGES_BRANCH is required to select the build target.')
+  }
+  return branch
+}
+
+function cloudflarePagesTarget(environment: Record<string, string | undefined>): BuildTarget {
+  return cloudflareBranch(environment) === PRODUCTION_BRANCH ? 'production' : 'preview'
+}
+
+export function resolveDefaultBuildTarget(
+  environment: Record<string, string | undefined>,
+): BuildTarget {
+  return isCloudflarePagesBuild(environment) ? cloudflarePagesTarget(environment) : 'local'
+}
+
+export function assertBuildTargetAllowed(
+  target: BuildTarget,
+  environment: Record<string, string | undefined>,
+): void {
+  if (!isCloudflarePagesBuild(environment)) return
+  const expected = cloudflarePagesTarget(environment)
+  if (target !== expected) {
+    throw new Error(`Cloudflare Pages branch "${cloudflareBranch(environment)}" must use the "${expected}" target; refusing "${target}".`)
+  }
+}
 
 function supabaseOrigin(value: string | undefined, label: string): string {
   if (!value?.trim()) throw new Error(`${label} is required.`)
@@ -8,7 +47,8 @@ function supabaseOrigin(value: string | undefined, label: string): string {
   } catch {
     throw new Error(`${label} must be a valid HTTPS Supabase URL.`)
   }
-  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || url.pathname !== '/') {
+  if (url.protocol !== 'https:' || !url.hostname || url.hostname.includes('*')
+    || url.username || url.password || url.search || url.hash || url.pathname !== '/') {
     throw new Error(`${label} must be a valid HTTPS Supabase URL.`)
   }
   return url.origin
@@ -45,6 +85,26 @@ export function assertPreviewEnvironment(
   }
 }
 
+export function renderSecurityHeaders(supabaseUrl: string | undefined): string {
+  const origin = supabaseOrigin(supabaseUrl, 'VITE_SUPABASE_URL')
+  return [
+    '/*',
+    '  X-Content-Type-Options: nosniff',
+    '  Referrer-Policy: no-referrer',
+    '  X-Frame-Options: DENY',
+    '  X-Permitted-Cross-Domain-Policies: none',
+    '  Permissions-Policy: camera=(), microphone=(), geolocation=()',
+    '  Cross-Origin-Opener-Policy: same-origin',
+    '  Cross-Origin-Resource-Policy: same-origin',
+    '  Strict-Transport-Security: max-age=31536000; includeSubDomains',
+    `  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' ${origin}; manifest-src 'self'; worker-src 'self' blob:; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests`,
+    '',
+    '/index.html',
+    '  Cache-Control: no-store',
+    '',
+  ].join('\n')
+}
+
 export function verifyBundleContainsSettings(
   bundles: string[],
   supabaseUrl: string,
@@ -73,13 +133,59 @@ export function environmentR2Bucket(config: string, environment: string): string
   return binding === 'VAULT_BUCKET' ? bucket : null
 }
 
+export function assertPreviewR2Bucket(config: string): string {
+  const bucket = environmentR2Bucket(config, 'preview')
+  if (bucket !== DEV_R2_BUCKET) {
+    throw new Error('Preview is blocked: its R2 binding must use the dedicated development bucket.')
+  }
+  if (environmentR2Bucket(config, 'production') === bucket) {
+    throw new Error('Preview is blocked: its R2 binding must not share the Production bucket.')
+  }
+  return bucket
+}
+
+export function validateCloudflarePreviewBuildEnvironment(
+  environment: Record<string, string | undefined>,
+  wranglerConfig: string,
+): void {
+  assertPreviewR2Bucket(wranglerConfig)
+
+  const required = [
+    'VITE_SUPABASE_URL',
+    'VITE_SUPABASE_PUBLISHABLE_KEY',
+    'VITE_DEVELOPMENT_SUPABASE_URL',
+    'VITE_DEVELOPMENT_SUPABASE_PUBLISHABLE_KEY',
+  ]
+  const missing = required.filter((name) => !environment[name]?.trim())
+  if (missing.length) {
+    throw new Error(`Preview build blocked: missing Preview environment values: ${missing.join(', ')}`)
+  }
+  if (environment.VITE_VAULT_ENV !== 'preview') {
+    throw new Error('Preview build blocked: set VITE_VAULT_ENV=preview in Preview only.')
+  }
+  const previewOrigin = supabaseOrigin(environment.VITE_SUPABASE_URL, 'Preview VITE_SUPABASE_URL')
+  const developmentOrigin = supabaseOrigin(environment.VITE_DEVELOPMENT_SUPABASE_URL, 'Preview VITE_DEVELOPMENT_SUPABASE_URL')
+  if (previewOrigin === PRODUCTION_SUPABASE_ORIGIN) {
+    throw new Error('Preview build blocked: the frontend Supabase URL points to the Production project.')
+  }
+  if (previewOrigin !== developmentOrigin) {
+    throw new Error('Preview build blocked: the frontend Supabase URL must match the development project; refusing Production resources.')
+  }
+  if (environment.VITE_SUPABASE_PUBLISHABLE_KEY !== environment.VITE_DEVELOPMENT_SUPABASE_PUBLISHABLE_KEY) {
+    throw new Error('Preview build blocked: the frontend publishable key must match the development project.')
+  }
+}
+
 export function assertProductionR2Bucket(config: string): string {
   const bucket = environmentR2Bucket(config, 'production')
   if (!bucket) {
     throw new Error('Production is blocked: configure an explicit production R2 bucket before building or deploying.')
   }
-  if (bucket === DEV_R2_BUCKET || /[<>]|placeholder/i.test(bucket)) {
-    throw new Error('Production is blocked: its R2 binding must name a real, non-development bucket.')
+  if (bucket !== PRODUCTION_R2_BUCKET) {
+    throw new Error('Production is blocked: its R2 binding must use the dedicated Production bucket.')
+  }
+  if (environmentR2Bucket(config, 'preview') === bucket) {
+    throw new Error('Production is blocked: its R2 binding must not share the Preview bucket.')
   }
   return bucket
 }
@@ -127,6 +233,7 @@ export function validateProductionBuildEnvironment(
     'VITE_SUPABASE_URL',
     'VITE_DEVELOPMENT_SUPABASE_URL',
     'VITE_SUPABASE_PUBLISHABLE_KEY',
+    'VITE_DEVELOPMENT_SUPABASE_PUBLISHABLE_KEY',
   ]
   const missing = required.filter((name) => !environment[name]?.trim())
   if (missing.length) {
@@ -140,11 +247,17 @@ export function validateProductionBuildEnvironment(
   }
   const productionOrigin = supabaseOrigin(environment.VITE_SUPABASE_URL, 'Production VITE_SUPABASE_URL')
   const developmentOrigin = supabaseOrigin(environment.VITE_DEVELOPMENT_SUPABASE_URL, 'Production VITE_DEVELOPMENT_SUPABASE_URL')
+  if (productionOrigin === DEVELOPMENT_SUPABASE_ORIGIN) {
+    throw new Error('Production build blocked: the frontend Supabase URL points to the known Development project.')
+  }
   if (productionOrigin === developmentOrigin) {
     throw new Error('Production build blocked: the frontend Supabase URL points to the development project.')
   }
   if (environment.SUPABASE_URL) {
     const runtimeOrigin = supabaseOrigin(environment.SUPABASE_URL, 'Production SUPABASE_URL')
+    if (runtimeOrigin === DEVELOPMENT_SUPABASE_ORIGIN) {
+      throw new Error('Production build blocked: the Function Supabase URL points to the known Development project.')
+    }
     if (runtimeOrigin === developmentOrigin) {
       throw new Error('Production build blocked: the Function Supabase URL points to the development project.')
     }
@@ -152,8 +265,7 @@ export function validateProductionBuildEnvironment(
       throw new Error('Production build blocked: frontend and Function Supabase URLs target different projects.')
     }
   }
-  if (environment.VITE_DEVELOPMENT_SUPABASE_PUBLISHABLE_KEY
-    && environment.VITE_SUPABASE_PUBLISHABLE_KEY === environment.VITE_DEVELOPMENT_SUPABASE_PUBLISHABLE_KEY) {
+  if (environment.VITE_SUPABASE_PUBLISHABLE_KEY === environment.VITE_DEVELOPMENT_SUPABASE_PUBLISHABLE_KEY) {
     throw new Error('Production build blocked: the frontend publishable key matches the development project.')
   }
   if (environment.SUPABASE_PUBLISHABLE_KEY
