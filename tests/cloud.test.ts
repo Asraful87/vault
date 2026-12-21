@@ -263,3 +263,20 @@ test('cloud Worker rejects unauthenticated, non-owner, and rate-limited requests
     harness.restoreFetch()
   }
 })
+
+test('cloud Worker fails closed when the environment has no R2 binding', async () => {
+  const harness = createWorkerHarness()
+  try {
+    const response = await onRequest({
+      request: new Request('https://vault.test/api/cloud/items', {
+        headers: { Authorization: 'Bearer test-access-token' },
+      }),
+      env: { ...harness.env, VAULT_BUCKET: undefined },
+    })
+    assert.equal(response.status, 503)
+    assert.equal(harness.databaseRequests, 0)
+    assert.equal(harness.objects.size, 0)
+  } finally {
+    harness.restoreFetch()
+  }
+})

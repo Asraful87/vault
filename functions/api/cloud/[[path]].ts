@@ -9,7 +9,7 @@ interface R2Bucket {
 }
 
 interface CloudEnv {
-  VAULT_BUCKET: R2Bucket
+  VAULT_BUCKET?: R2Bucket
   SUPABASE_URL: string
   SUPABASE_PUBLISHABLE_KEY: string
   VAULT_OWNER_ID: string
@@ -142,7 +142,7 @@ async function readLimitedBody(request: Request, maximumBytes: number): Promise<
 async function authenticate(request: Request, env: CloudEnv): Promise<AuthenticatedUser> {
   const authorization = request.headers.get('Authorization')
   if (!authorization?.startsWith('Bearer ')) throw new HttpError(401, 'Sign in to use cloud storage')
-  if (!env.VAULT_OWNER_ID || !env.SUPABASE_URL || !env.SUPABASE_PUBLISHABLE_KEY) {
+  if (!env.VAULT_BUCKET || !env.VAULT_OWNER_ID || !env.SUPABASE_URL || !env.SUPABASE_PUBLISHABLE_KEY) {
     throw new HttpError(503, 'Cloud storage is not configured')
   }
   const accessToken = authorization.slice(7)
@@ -215,8 +215,10 @@ async function listChunks(env: CloudEnv, user: AuthenticatedUser, itemId: string
 }
 
 async function deleteObjects(env: CloudEnv, keys: string[]): Promise<void> {
+  const bucket = env.VAULT_BUCKET
+  if (!bucket) throw new HttpError(503, 'Cloud storage is not configured')
   for (let offset = 0; offset < keys.length; offset += 1000) {
-    await env.VAULT_BUCKET.delete(keys.slice(offset, offset + 1000))
+    await bucket.delete(keys.slice(offset, offset + 1000))
   }
 }
 
@@ -499,7 +501,9 @@ async function route(request: Request, env: CloudEnv, user: AuthenticatedUser): 
       throw new HttpError(409, 'This chunk already exists with different encrypted content')
     }
     const objectKey = crypto.randomUUID()
-    await env.VAULT_BUCKET.put(objectKey, bytes)
+    const bucket = env.VAULT_BUCKET
+    if (!bucket) throw new HttpError(503, 'Cloud storage is not configured')
+    await bucket.put(objectKey, bytes)
     try {
       await supabase(env, user, 'cloud_vault_chunks', {
         method: 'POST',
@@ -514,7 +518,7 @@ async function route(request: Request, env: CloudEnv, user: AuthenticatedUser): 
         }),
       })
     } catch (cause) {
-      await env.VAULT_BUCKET.delete(objectKey)
+      await bucket.delete(objectKey)
       if (cause instanceof HttpError && cause.status === 502) throw new HttpError(409, 'This chunk could not be recorded; retry the same encrypted chunk')
       throw cause
     }
@@ -548,7 +552,9 @@ async function route(request: Request, env: CloudEnv, user: AuthenticatedUser): 
     if (!Number.isSafeInteger(index) || index < 0 || index >= item.chunk_count) throw new HttpError(404, 'Encrypted chunk not found')
     const chunk = (await listChunks(env, user, itemId)).find((entry) => entry.chunk_index === index)
     if (!chunk) throw new HttpError(404, 'Encrypted chunk not found')
-    const object = await env.VAULT_BUCKET.get(chunk.object_key)
+    const bucket = env.VAULT_BUCKET
+    if (!bucket) throw new HttpError(503, 'Cloud storage is not configured')
+    const object = await bucket.get(chunk.object_key)
     if (!object?.body) throw new HttpError(502, 'Encrypted file content is unavailable')
     return new Response(object.body, {
       headers: {

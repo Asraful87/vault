@@ -54,7 +54,7 @@ The cloud mode uses Supabase Auth email/password, Supabase PostgreSQL with owner
    These settings contain no service-role key or R2 credentials. The private development R2 binding is declared in `wrangler.toml`.
 6. With Node.js 22.6 or newer, run `npm install` and `npm run dev:cloud`, then open `http://127.0.0.1:8788`. This runs Pages Functions locally; plain `npm run dev` starts Vite only and does not provide the cloud API.
 
-The owner account, applied migration, and development R2 bucket were reported ready on 2026-12-22. The bucket is visible to the authenticated Wrangler account. Supabase auth/database/R2 operations remain unverified until the local environment values are configured.
+The development Supabase project and R2 bucket were reported ready on 2026-12-22. Live Supabase auth/database/R2 operations remain unverified unless separately recorded as completed; automated Worker tests use mocks.
 
 ### Cloud key and backup behavior
 
@@ -65,11 +65,19 @@ The owner account, applied migration, and development R2 bucket were reported re
 
 ### Pages and production setup
 
-- The existing Cloudflare Pages project is named `vault`. Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` as Pages **build** variables. Set `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and `VAULT_OWNER_ID` as Pages Function runtime variables.
-- Bind a separate private production R2 bucket as `VAULT_BUCKET`; do not reuse the development bucket. The checked-in Wrangler config currently targets the development bucket only.
+- Local development reads the ignored `.env.local` and `.dev.vars`; `npm run dev:cloud` builds with the local Vite values and uses the top-level development R2 binding.
+- Cloudflare Pages Git integration is enabled, but the explicit CLI deployment path is `npm run deploy:preview`; it runs checks, builds with the ignored `.env.preview.local`, verifies that bundle output includes the configured Supabase URL and publishable key without printing them, then deploys only with `--branch=preview`.
+- Create `.env.preview.local` with the Preview frontend `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY`. Since Preview uses the development Supabase project, those values must match the development Function settings in `.dev.vars`. The Preview build fails if the dedicated file is missing or does not match; it never falls back to `.env.local`.
+- Wrangler explicitly binds Preview to `ashraful-vault-dev`. Cloudflare Dashboard Preview build variables are not read by this local CLI build; use the ignored Preview file as its explicit build input.
+- Production is intentionally blocked until separately provisioned resources exist. `wrangler.toml` gives Preview an explicit dev binding and gives Production an empty R2 binding list, so Production cannot inherit the top-level dev bucket.
+- After provisioning a separate Production Supabase project and private R2 bucket, add an ignored `.env.production.local` for local Production builds. It must contain Production `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, and `VITE_VAULT_ENV=production`; the build script also loads the development URL/key from `.env.local` for mismatch checks. Never put credentials or service-role keys there.
+- In Cloudflare Pages Production build variables, configure `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, `VITE_DEVELOPMENT_SUPABASE_URL`, and `VAULT_PRODUCTION_READY=true`, plus `VITE_VAULT_ENV=production`. The guard rejects a Production frontend that points to the development Supabase project. Keep the two VITE Supabase settings public/publishable only.
+- Configure Production Function runtime Secrets `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and `VAULT_OWNER_ID`; never use a service-role key. Ensure the runtime Supabase settings use the same Production project as the frontend. The deploy script checks the required secret names without printing values.
+- Only after the Production R2 bucket exists, add an explicit `env.production.r2_buckets` binding for that bucket in `wrangler.toml`. The Production build/deploy target verifies the configured bucket exists and is not `ashraful-vault-dev`; it fails before deployment if the binding or required secrets are missing.
+- Use `npm run deploy:preview` for Preview and `npm run deploy:production` for Production. Production deploy runs lint, tests, configuration/resource checks, and builds before invoking Wrangler with `--branch=main`. Do not use a generic deploy command or a local development build for Production.
 - Pages Wrangler configuration rejects the Workers-only `ratelimits` binding. The Function currently applies a bounded, per-isolate in-memory limit of 1200 requests/minute per IP and authenticated owner. This is best-effort, not globally shared; Supabase Auth separately applies managed login limits. A stronger distributed API limit requires a supported edge rate-limiting mechanism and has not been configured.
-- Keep public registration disabled, set the exact production password-reset redirect URL, use HTTPS/custom domain, and narrow the CSP Supabase origin in `public/_headers` from the development wildcard to the exact project host.
-- The development migration and bucket were reported provisioned, but live Supabase auth/RLS/R2 tests have not run because `.env.local` and `.dev.vars` are absent. The existing production Pages deployment still serves the earlier local-only build; do not deploy the cloud version until live development tests pass and production bindings/variables use separate production resources.
+- Keep public registration disabled, set the exact Production password-reset redirect URL, use HTTPS/custom domain, and narrow the CSP Supabase origin in `public/_headers` from the development wildcard to the exact Production project host before Production release.
+- Production build/deployment is not authorized by these setup steps and must not be run until separately approved. The current Production deployment is left unchanged.
 
 ## Important limitations
 

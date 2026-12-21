@@ -1,0 +1,130 @@
+const DEV_R2_BUCKET = 'ashraful-vault-dev'
+
+export function parseEnvContent(contents: string): Record<string, string> {
+  const values: Record<string, string> = {}
+  for (const line of contents.split(/\r?\n/)) {
+    const match = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/)
+    if (!match) continue
+    const rawValue = match[2]
+    values[match[1]] = rawValue.length >= 2 && rawValue[0] === rawValue[rawValue.length - 1]
+      && (rawValue[0] === '"' || rawValue[0] === "'")
+      ? rawValue.slice(1, -1)
+      : rawValue
+  }
+  return values
+}
+
+export function assertPreviewEnvironment(
+  preview: Record<string, string>,
+  developmentRuntime: Record<string, string>,
+): void {
+  const missing = ['VITE_SUPABASE_URL', 'VITE_SUPABASE_PUBLISHABLE_KEY']
+    .filter((name) => !preview[name]?.trim())
+  if (missing.length) {
+    throw new Error(`Preview build blocked: missing values in .env.preview.local: ${missing.join(', ')}`)
+  }
+  if (!developmentRuntime.SUPABASE_URL
+    || preview.VITE_SUPABASE_URL.replace(/\/$/, '') !== developmentRuntime.SUPABASE_URL.replace(/\/$/, '')
+    || !developmentRuntime.SUPABASE_PUBLISHABLE_KEY
+    || preview.VITE_SUPABASE_PUBLISHABLE_KEY !== developmentRuntime.SUPABASE_PUBLISHABLE_KEY) {
+    throw new Error('Preview build blocked: frontend settings must match the development Pages Function project.')
+  }
+}
+
+export function verifyBundleContainsSettings(
+  bundles: string[],
+  supabaseUrl: string,
+  publishableKey: string,
+): boolean {
+  const combined = bundles.join('\n')
+  return combined.includes(supabaseUrl) && combined.includes(publishableKey)
+}
+
+export function environmentR2Bucket(config: string, environment: string): string | null {
+  const header = `[[env.${environment}.r2_buckets]]`
+  const lines = config.split(/\r?\n/)
+  const start = lines.findIndex((line) => line.trim() === header)
+  if (start < 0) return null
+
+  let binding: string | null = null
+  let bucket: string | null = null
+  for (const line of lines.slice(start + 1)) {
+    const trimmed = line.trim()
+    if (trimmed.startsWith('[')) break
+    const bindingMatch = line.match(/^\s*binding\s*=\s*["']([^"']+)["']\s*$/)
+    if (bindingMatch) binding = bindingMatch[1]
+    const bucketMatch = line.match(/^\s*bucket_name\s*=\s*["']([^"']+)["']\s*$/)
+    if (bucketMatch) bucket = bucketMatch[1]
+  }
+  return binding === 'VAULT_BUCKET' ? bucket : null
+}
+
+export function assertProductionR2Bucket(config: string): string {
+  const bucket = environmentR2Bucket(config, 'production')
+  if (!bucket) {
+    throw new Error('Production is blocked: configure an explicit production R2 bucket before building or deploying.')
+  }
+  if (bucket === DEV_R2_BUCKET || /[<>]|placeholder/i.test(bucket)) {
+    throw new Error('Production is blocked: its R2 binding must name a real, non-development bucket.')
+  }
+  return bucket
+}
+
+export function assertProductionEnvironmentSeparation(
+  production: Record<string, string>,
+  development: Record<string, string>,
+): void {
+  const developmentUrl = development.VITE_SUPABASE_URL || production.VITE_DEVELOPMENT_SUPABASE_URL
+  if (production.VITE_SUPABASE_URL && production.VITE_SUPABASE_URL === developmentUrl) {
+    throw new Error('Production is blocked: its frontend Supabase URL matches the development project.')
+  }
+  if (production.SUPABASE_URL && production.SUPABASE_URL === developmentUrl) {
+    throw new Error('Production is blocked: its Function Supabase URL matches the development project.')
+  }
+  const developmentKey = development.VITE_SUPABASE_PUBLISHABLE_KEY
+    || production.VITE_DEVELOPMENT_SUPABASE_PUBLISHABLE_KEY
+  if (production.VITE_SUPABASE_PUBLISHABLE_KEY && production.VITE_SUPABASE_PUBLISHABLE_KEY === developmentKey) {
+    throw new Error('Production is blocked: its frontend publishable key matches the development project.')
+  }
+  if (production.SUPABASE_PUBLISHABLE_KEY && production.SUPABASE_PUBLISHABLE_KEY === developmentKey) {
+    throw new Error('Production is blocked: its Function publishable key matches the development project.')
+  }
+}
+
+export function validateProductionBuildEnvironment(
+  environment: Record<string, string | undefined>,
+  wranglerConfig: string,
+): void {
+  assertProductionR2Bucket(wranglerConfig)
+
+  const required = [
+    'VITE_SUPABASE_URL',
+    'VITE_DEVELOPMENT_SUPABASE_URL',
+    'VITE_SUPABASE_PUBLISHABLE_KEY',
+  ]
+  const missing = required.filter((name) => !environment[name]?.trim())
+  if (missing.length) {
+    throw new Error(`Production build blocked: missing environment values: ${missing.join(', ')}`)
+  }
+  if (environment.VITE_VAULT_ENV !== 'production') {
+    throw new Error('Production build blocked: set VITE_VAULT_ENV=production in Production only.')
+  }
+  if (environment.VAULT_PRODUCTION_READY !== 'true') {
+    throw new Error('Production build blocked: Production resources have not been explicitly marked ready.')
+  }
+  if (environment.VITE_SUPABASE_URL === environment.VITE_DEVELOPMENT_SUPABASE_URL) {
+    throw new Error('Production build blocked: the frontend Supabase URL points to the development project.')
+  }
+  if (environment.SUPABASE_URL
+    && environment.SUPABASE_URL === environment.VITE_DEVELOPMENT_SUPABASE_URL) {
+    throw new Error('Production build blocked: the Function Supabase URL points to the development project.')
+  }
+  if (environment.VITE_DEVELOPMENT_SUPABASE_PUBLISHABLE_KEY
+    && environment.VITE_SUPABASE_PUBLISHABLE_KEY === environment.VITE_DEVELOPMENT_SUPABASE_PUBLISHABLE_KEY) {
+    throw new Error('Production build blocked: the frontend publishable key matches the development project.')
+  }
+  if (environment.SUPABASE_PUBLISHABLE_KEY
+    && environment.SUPABASE_PUBLISHABLE_KEY === environment.VITE_DEVELOPMENT_SUPABASE_PUBLISHABLE_KEY) {
+    throw new Error('Production build blocked: the Function publishable key matches the development project.')
+  }
+}
