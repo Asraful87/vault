@@ -23,7 +23,7 @@ Private document vault built with React, TypeScript, Vite, Tailwind CSS, and Web
 - Configure local security and recovery from organized settings sections. Motion respects reduced-motion preferences, and the interface provides empty states, progress feedback, and undo for supported trash actions.
 - Run Web Crypto, backup corruption, wrong-key, folder relationship, chunk integrity, IndexedDB, cloud key recovery/password change, Worker authorization, ciphertext upload/download, and conflict tests with `npm test`.
 - Use the separate Cloud Vault mode for Supabase Auth, encrypted cloud files and folders, private R2 through a Pages Function, explicit local-backup import, and encrypted cloud backup export/restore.
-- The new cloud migration uses `cloud_vault_*` tables so it does not collide with the older, unapplied-or-unknown `vault_items` scaffold. The older migration is unchanged.
+- The cloud migrations use `cloud_vault_*` tables so they do not collide with the older, unapplied-or-unknown `vault_items` scaffold. The older migration is unchanged; fresh setups apply the two cloud migrations in timestamp order as described below.
 - The Phase 1 hosted architecture audit and security risks remain in [docs/hosted-vault-architecture.md](./docs/hosted-vault-architecture.md); it predates this cloud MVP.
 
 ## Cloud MVP setup
@@ -33,7 +33,7 @@ The cloud mode uses Supabase Auth email/password, Supabase PostgreSQL with owner
 ### Development setup
 
 1. Create a **development** Supabase project. In Auth settings, disable public sign-ups, create the single owner account from the dashboard, enable the email/password provider, and allow the local and Pages redirect URLs used by password reset.
-2. Verify the state of the existing Supabase migrations before applying anything. The old `20261221173500_initial_vault_schema.sql` is not changed and its remote application state is unknown. Apply only `supabase/migrations/20261221221300_cloud_mvp.sql` after confirming the three `cloud_vault_*` tables do not already exist. This migration adds tables and owner-scoped RLS; it does not drop or rewrite the old schema.
+2. Verify the state of the existing Supabase migrations before applying anything. The old `20261221173500_initial_vault_schema.sql` is not changed and its remote application state is unknown. On a fresh project, apply the two cloud migrations once each, in timestamp order: first `supabase/migrations/20261221221300_cloud_mvp.sql` (tables and owner-scoped RLS), then `supabase/migrations/20261222000000_cloud_delete_safety.sql` (parent indexing, parent/cycle validation, and safe folder-delete policies). The delete-safety migration is not idempotent; do not re-apply it to an existing Development or Production database.
 3. Copy the owner user's UUID from Supabase Auth. Create a private R2 bucket named `ashraful-vault-dev` (do not enable public access).
 4. Create an ignored `.env.local` for the Vite build:
 
@@ -140,7 +140,7 @@ npm test
 
 - Never put Supabase service-role keys, R2 credentials, or other secrets in frontend code.
 - `src/lib/crypto.ts` and `src/lib/localVault.ts` implement the local vault; cloud encryption is in `src/lib/cloudCrypto.ts` and uses Web Crypto.
-- The cloud migration is additive and uses separate `cloud_vault_*` tables; the remote migration history still needs to be inspected before applying it.
+- The cloud migrations are additive and use separate `cloud_vault_*` tables; the remote migration history still needs to be inspected before applying them. Fresh setups apply both cloud migrations once in timestamp order, and the delete-safety migration must not be re-applied.
 - Supabase Auth performs authentication and password hashing; the application does not implement a custom password protocol.
 - Keep R2 private and bind it only to the Pages Function. Cloud tests use mocks and do not establish live service configuration or deployment readiness.
 
