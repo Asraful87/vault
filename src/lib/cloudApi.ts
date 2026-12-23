@@ -3,7 +3,7 @@ import type { CloudKeyConfig } from './cloudCrypto'
 export interface CloudApiItem {
   id: string
   item_kind: 'file' | 'folder'
-  status: 'uploading' | 'complete' | 'deleting'
+  status: 'uploading' | 'complete' | 'deleting' | 'trashed'
   parent_id: string | null
   parent_indexed: boolean
   encrypted_metadata: string
@@ -52,8 +52,8 @@ export async function cloudJson<T>(
   return await response.json() as T
 }
 
-export async function cloudBinary(path: string, token: string): Promise<ArrayBuffer> {
-  return request(path, token).then((response) => response.arrayBuffer())
+export async function cloudBinary(path: string, token: string, init: RequestInit = {}): Promise<ArrayBuffer> {
+  return request(path, token, init).then((response) => response.arrayBuffer())
 }
 
 export async function fetchCloudConfig(token: string): Promise<CloudConfigResponse> {
@@ -76,6 +76,38 @@ export async function indexCloudItemParent(token: string, itemId: string, parent
   await cloudJson<void>(`items/${itemId}/parent`, token, {
     method: 'PATCH',
     body: JSON.stringify({ parent_id: parentId }),
+  })
+}
+
+export async function listCloudFavorites(token: string): Promise<CloudApiItem[]> {
+  return cloudJson<CloudApiItem[]>('items/favorites', token)
+}
+
+export async function toggleCloudFavorite(token: string, itemId: string): Promise<void> {
+  await cloudJson<void>(`items/${itemId}/favorite`, token, { method: 'POST', body: '{}' })
+}
+
+export async function listCloudTrashItems(token: string): Promise<CloudApiItem[]> {
+  return cloudJson<CloudApiItem[]>('items/trash', token)
+}
+
+export async function trashCloudItem(token: string, itemId: string): Promise<void> {
+  await cloudJson<void>(`items/${itemId}/trash`, token, { method: 'POST', body: '{}' })
+}
+
+export async function restoreCloudItem(token: string, itemId: string): Promise<void> {
+  await cloudJson<void>(`items/${itemId}/restore`, token, { method: 'POST', body: '{}' })
+}
+
+export async function renameCloudItem(
+  token: string,
+  itemId: string,
+  encryptedMetadata: string,
+  metadataIv: string,
+): Promise<void> {
+  await cloudJson<void>(`items/${itemId}/metadata`, token, {
+    method: 'PATCH',
+    body: JSON.stringify({ encrypted_metadata: encryptedMetadata, metadata_iv: metadataIv }),
   })
 }
 

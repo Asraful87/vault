@@ -30,7 +30,7 @@ interface ChunkRow {
 interface ItemRow {
   id: string
   item_kind: 'file' | 'folder'
-  status: 'uploading' | 'complete' | 'deleting'
+  status: 'uploading' | 'complete' | 'deleting' | 'trashed'
   parent_id: string | null
   parent_indexed: boolean
   chunk_count: number
@@ -270,6 +270,48 @@ async function listChunks(env: CloudEnv, user: AuthenticatedUser, itemId: string
   )
 }
 
+async function listOwnerItems(env: CloudEnv, user: AuthenticatedUser): Promise<ItemRow[]> {
+  return selectRows<ItemRow>(
+    env,
+    user,
+    `cloud_vault_items?owner_id=eq.${user.id}&select=id,item_kind,status,parent_id,parent_indexed,chunk_count,chunk_size,data_length`,
+  )
+}
+
+function subtreeIds(items: ItemRow[], rootId: string): string[] {
+  const result = new Set<string>([rootId])
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const item of items) {
+      if (result.has(item.id) || !item.parent_id || !result.has(item.parent_id)) continue
+      result.add(item.id)
+      changed = true
+    }
+  }
+  return [...result]
+}
+
+async function assertMoveTargetValid(
+  env: CloudEnv,
+  user: AuthenticatedUser,
+  itemId: string,
+  parentId: string | null,
+): Promise<void> {
+  if (parentId === itemId) throw new HttpError(400, 'An item cannot be its own parent')
+  if (!parentId) return
+  const items = await listOwnerItems(env, user)
+  const seen = new Set<string>()
+  let cursor: string | null = parentId
+  while (cursor && !seen.has(cursor)) {
+    if (cursor === itemId) {
+      throw new HttpError(409, 'An item cannot be moved into its own descendant')
+    }
+    seen.add(cursor)
+    cursor = items.find((item) => item.id === cursor)?.parent_id ?? null
+  }
+}
+
 async function deleteObjects(env: CloudEnv, keys: string[]): Promise<void> {
   const bucket = env.VAULT_BUCKET
   if (!bucket) throw new HttpError(503, 'Cloud storage is not configured')
@@ -282,6 +324,53 @@ async function deleteObjects(env: CloudEnv, keys: string[]): Promise<void> {
   }
 }
 
+async function removeTrashedItem(env: CloudEnv, user: AuthenticatedUser, item: ItemRow): Promise<void> {
+  if (item.item_kind === 'folder') {
+    const items = await listOwnerItems(env, user)
+    const ids = subtreeIds(items, item.id)
+    for (const id of ids) {
+      const row = items.find((entry) => entry.id === id)
+      if (!row) throw new HttpError(404, 'Cloud item not found')
+      if (row.status !== 'trashed') throw new HttpError(409, 'Permanent delete is blocked while an item is not trashed')
+    }
+    for (const id of ids) {
+      const row = items.find((entry) => entry.id === id)
+      if (!row || row.item_kind !== 'file') continue
+      const chunks = await listChunks(env, user, id)
+      if (chunks.length) await deleteObjects(env, chunks.map((chunk) => chunk.object_key))
+    }
+    const inList = ids.map((id) => `id.eq.${id}`).join(',')
+    const deleted = await supabase(env, user, `cloud_vault_items?owner_id=eq.${user.id}&id=in.(${inList})`, {
+      method: 'DELETE',
+      headers: { Prefer: 'return=representation' },
+    }).then((response) => response.json() as Promise<Array<{ id: string }>>)
+    if (!deleted.length) {
+      const remaining = await selectRows<{ id: string }>(
+        env,
+        user,
+        `cloud_vault_items?owner_id=eq.${user.id}&id=in.(${inList})&select=id`,
+      )
+      if (remaining.length) throw new HttpError(502, 'Encrypted objects were removed but the database records remain; retry permanent deletion to finish')
+    }
+    return
+  }
+  if (item.status !== 'trashed') throw new HttpError(409, 'Only trashed items can be permanently deleted')
+  const chunks = await listChunks(env, user, item.id)
+  if (chunks.length) await deleteObjects(env, chunks.map((chunk) => chunk.object_key))
+  const deleted = await supabase(env, user, `cloud_vault_items?id=eq.${item.id}&owner_id=eq.${user.id}`, {
+    method: 'DELETE',
+    headers: { Prefer: 'return=representation' },
+  }).then((response) => response.json() as Promise<Array<{ id: string }>>)
+  if (!deleted.length) {
+    const remaining = await selectRows<{ id: string }>(
+      env,
+      user,
+      `cloud_vault_items?id=eq.${item.id}&owner_id=eq.${user.id}&select=id`,
+    )
+    if (remaining.length) throw new HttpError(502, 'Encrypted objects were removed but the database record remains; retry permanent deletion to finish')
+  }
+}
+
 async function removeItem(env: CloudEnv, user: AuthenticatedUser, itemId: string): Promise<void> {
   let item: ItemRow
   try {
@@ -289,6 +378,10 @@ async function removeItem(env: CloudEnv, user: AuthenticatedUser, itemId: string
   } catch (cause) {
     if (cause instanceof HttpError && cause.status === 404) return
     throw cause
+  }
+  if (item.status === 'trashed') {
+    await removeTrashedItem(env, user, item)
+    return
   }
   if (item.item_kind === 'folder') {
     if (item.status !== 'complete') throw new HttpError(409, 'Folder is not ready to be deleted')
@@ -501,6 +594,14 @@ async function route(request: Request, env: CloudEnv, user: AuthenticatedUser): 
       user,
       `cloud_vault_items?owner_id=eq.${user.id}&parent_indexed=eq.false&select=id,item_kind,status,parent_id,parent_indexed,encrypted_metadata,metadata_iv,chunk_count,chunk_size,data_length,created_at,updated_at`,
     )
+    return responseJson(rows.filter((row) => (row as { status?: string }).status !== 'trashed'))
+  }
+  if (path === 'items/trash' && method === 'GET') {
+    const rows = await selectRows<CloudListRow>(
+      env,
+      user,
+      `cloud_vault_items?owner_id=eq.${user.id}&status=eq.trashed&select=id,item_kind,status,parent_id,parent_indexed,encrypted_metadata,metadata_iv,chunk_count,chunk_size,data_length,created_at,updated_at&order=updated_at.asc`,
+    )
     return responseJson(rows)
   }
   if (path === 'items' && method === 'POST') {
@@ -618,10 +719,24 @@ async function route(request: Request, env: CloudEnv, user: AuthenticatedUser): 
     const body = await readJson(request)
     const parentId = readParentId(body, itemId)
     await assertParentFolder(env, user, parentId)
+    await assertMoveTargetValid(env, user, itemId, parentId)
     const item = await requireItem(env, user, itemId)
     if (item.parent_indexed) {
+      if (item.status !== 'complete') throw new HttpError(409, 'Only completed items can be moved')
       if (item.parent_id === parentId) return new Response(null, { status: 204 })
-      throw new HttpError(409, 'An indexed parent relationship cannot be changed')
+      const response = await supabase(
+        env,
+        user,
+        `cloud_vault_items?id=eq.${itemId}&owner_id=eq.${user.id}&id=eq.${itemId}`,
+        {
+          method: 'PATCH',
+          headers: { Prefer: 'return=representation' },
+          body: JSON.stringify({ parent_id: parentId, updated_at: new Date().toISOString() }),
+        },
+      )
+      const changed = await response.json() as unknown[]
+      if (!changed.length) throw new HttpError(409, 'The item parent relationship could not be updated')
+      return new Response(null, { status: 204 })
     }
     const response = await supabase(
       env,
@@ -639,6 +754,24 @@ async function route(request: Request, env: CloudEnv, user: AuthenticatedUser): 
       if (current.parent_indexed && current.parent_id === parentId) return new Response(null, { status: 204 })
       throw new HttpError(409, 'The encrypted parent relationship could not be indexed')
     }
+    return new Response(null, { status: 204 })
+  }
+
+  const itemMetadata = path.match(/^items\/([0-9a-f-]+)\/metadata$/i)
+  if (itemMetadata && method === 'PATCH') {
+    const itemId = assertUuid(itemMetadata[1])
+    const body = await readJson(request)
+    const encryptedMetadata = assertBase64(body.encrypted_metadata)
+    const metadataIv = assertBase64(body.metadata_iv, 12)
+    const item = await requireItem(env, user, itemId)
+    if (item.status !== 'complete') throw new HttpError(409, 'Only completed items can be renamed')
+    const updated = await supabase(env, user, `cloud_vault_items?id=eq.${itemId}&owner_id=eq.${user.id}&id=eq.${itemId}&status=eq.complete`, {
+      method: 'PATCH',
+      headers: { Prefer: 'return=representation' },
+      body: JSON.stringify({ encrypted_metadata: encryptedMetadata, metadata_iv: metadataIv, updated_at: new Date().toISOString() }),
+    })
+    const changed = await updated.json() as unknown[]
+    if (!changed.length) throw new HttpError(409, 'Cloud item conflicts with an existing revision; no data was overwritten')
     return new Response(null, { status: 204 })
   }
 
@@ -729,6 +862,115 @@ async function route(request: Request, env: CloudEnv, user: AuthenticatedUser): 
         'X-Content-Type-Options': 'nosniff',
       },
     })
+  }
+
+  if (path === 'items/favorites' && method === 'GET') {
+    const favoriteIds = await selectRows<{ item_id: string }>(
+      env,
+      user,
+      `cloud_vault_favorites?owner_id=eq.${user.id}&select=item_id`,
+    )
+    if (!favoriteIds.length) return responseJson([])
+    const inList = favoriteIds.map((row) => `id.eq.${row.item_id}`).join(',')
+    const rows = await selectRows<CloudListRow>(
+      env,
+      user,
+      `cloud_vault_items?owner_id=eq.${user.id}&id=in.(${inList})&status=eq.complete&select=id,item_kind,status,parent_id,parent_indexed,encrypted_metadata,metadata_iv,chunk_count,chunk_size,data_length,created_at,updated_at&order=created_at.asc`,
+    )
+    return responseJson(rows)
+  }
+  const itemFavorite = path.match(/^items\/([0-9a-f-]+)\/favorite$/i)
+  if (itemFavorite && (method === 'POST' || method === 'DELETE')) {
+    const itemId = assertUuid(itemFavorite[1])
+    const item = await requireItem(env, user, itemId)
+    if (item.status !== 'complete') throw new HttpError(409, 'Only complete items can be favorited')
+    if (method === 'DELETE') {
+      await supabase(env, user, `cloud_vault_favorites?owner_id=eq.${user.id}&item_id=eq.${itemId}`, {
+        method: 'DELETE',
+        headers: { Prefer: 'return=minimal' },
+      })
+      return new Response(null, { status: 204 })
+    }
+    const existing = await selectRows<{ owner_id: string }>(
+      env,
+      user,
+      `cloud_vault_favorites?owner_id=eq.${user.id}&item_id=eq.${itemId}&select=owner_id`,
+    )
+    if (existing.length) {
+      await supabase(env, user, `cloud_vault_favorites?owner_id=eq.${user.id}&item_id=eq.${itemId}`, {
+        method: 'DELETE',
+        headers: { Prefer: 'return=minimal' },
+      })
+      return new Response(null, { status: 204 })
+    }
+    await supabase(env, user, 'cloud_vault_favorites', {
+      method: 'POST',
+      headers: { Prefer: 'resolution=ignore-duplicates' },
+      body: JSON.stringify({ owner_id: user.id, item_id: itemId }),
+    })
+    const check = await selectRows<{ owner_id: string }>(
+      env,
+      user,
+      `cloud_vault_favorites?owner_id=eq.${user.id}&item_id=eq.${itemId}&select=owner_id`,
+    )
+    if (!check.length) throw new HttpError(409, 'The favorite could not be saved')
+    return new Response(null, { status: 201 })
+  }
+  const itemTrash = path.match(/^items\/([0-9a-f-]+)\/trash$/i)
+  if (itemTrash && method === 'POST') {
+    const itemId = assertUuid(itemTrash[1])
+    const item = await requireItem(env, user, itemId)
+    if (item.status === 'trashed') return new Response(null, { status: 204 })
+    if (item.status !== 'complete') throw new HttpError(409, 'Only completed items can be moved to trash')
+    const items = await listOwnerItems(env, user)
+    const ids = subtreeIds(items, item.id)
+    for (const id of ids) {
+      const row = items.find((entry) => entry.id === id)
+      if (!row) throw new HttpError(404, 'Cloud item not found')
+      if (row.status !== 'complete') throw new HttpError(409, 'Trash is blocked while an item is not complete')
+    }
+    const inList = ids.map((id) => `id.eq.${id}`).join(',')
+    const updated = await supabase(env, user, `cloud_vault_items?owner_id=eq.${user.id}&id=in.(${inList})`, {
+      method: 'PATCH',
+      headers: { Prefer: 'return=representation' },
+      body: JSON.stringify({ status: 'trashed', updated_at: new Date().toISOString() }),
+    })
+    const changed = await updated.json() as unknown[]
+    if (!changed.length) throw new HttpError(409, 'The items could not be trashed')
+    await supabase(env, user, `cloud_vault_favorites?owner_id=eq.${user.id}&item_id=in.(${inList})`, {
+      method: 'DELETE',
+      headers: { Prefer: 'return=minimal' },
+    })
+    return new Response(null, { status: 204 })
+  }
+  const itemRestore = path.match(/^items\/([0-9a-f-]+)\/restore$/i)
+  if (itemRestore && method === 'POST') {
+    const itemId = assertUuid(itemRestore[1])
+    const item = await requireItem(env, user, itemId)
+    if (item.status !== 'trashed') throw new HttpError(409, 'Only trashed items can be restored')
+    const items = await listOwnerItems(env, user)
+    const ids = subtreeIds(items, item.id)
+    const idSet = new Set(ids)
+    for (const id of ids) {
+      const row = items.find((entry) => entry.id === id)
+      if (!row) throw new HttpError(404, 'Cloud item not found')
+      if (row.status !== 'trashed') throw new HttpError(409, 'Restore is blocked while an item is not trashed')
+    }
+    for (const id of ids) {
+      const row = items.find((entry) => entry.id === id)
+      if (!row || row.item_kind !== 'folder' || !row.parent_id || idSet.has(row.parent_id)) continue
+      const parent = items.find((entry) => entry.id === row.parent_id)
+      if (!parent || parent.status !== 'complete') throw new HttpError(409, 'Restore is blocked because a required parent folder is missing')
+    }
+    const inList = ids.map((id) => `id.eq.${id}`).join(',')
+    const updated = await supabase(env, user, `cloud_vault_items?owner_id=eq.${user.id}&id=in.(${inList})`, {
+      method: 'PATCH',
+      headers: { Prefer: 'return=representation' },
+      body: JSON.stringify({ status: 'complete', updated_at: new Date().toISOString() }),
+    })
+    const changed = await updated.json() as unknown[]
+    if (!changed.length) throw new HttpError(409, 'The items could not be restored')
+    return new Response(null, { status: 204 })
   }
 
   const itemDelete = path.match(/^items\/([0-9a-f-]+)$/i)

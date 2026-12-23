@@ -4,7 +4,7 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite --mode local",
+    "dev": "vite --mode development",
     "dev:cloud": "npm run build:local && wrangler pages dev dist",
     "build": "node --experimental-strip-types scripts/build-target.mjs",
     "build:local": "node --experimental-strip-types scripts/build-target.mjs local",
@@ -12,7 +12,7 @@
     "build:production": "node --experimental-strip-types scripts/build-target.mjs production",
     "lint": "oxlint",
     "preview": "vite preview",
-    "test": "node --experimental-strip-types --test tests/backup.test.ts tests/chunkCrypto.test.ts tests/cloud.test.ts tests/cloudDeleteMigration.test.ts tests/deploymentConfig.test.ts tests/localVault.test.ts",
+    "test": "node --experimental-strip-types --test tests/backup.test.ts tests/chunkCrypto.test.ts tests/cloud.test.ts tests/cloudDeleteMigration.test.ts tests/cloudVaultClient.test.ts tests/deploymentConfig.test.ts tests/localVault.test.ts tests/ooxmlPreview.test.ts tests/previewClassification.test.ts tests/previewFlow.test.ts tests/previewIntegration.test.ts tests/previewLoader.test.ts tests/previewReader.test.ts tests/previewSession.test.ts tests/previewSources.test.ts tests/previewText.test.ts",
     "deploy:preview": "npm run lint && npm test && npm run build:preview && node --experimental-strip-types scripts/deploy-target.mjs preview",
     "deploy:production": "npm run lint && npm test && npm run build:production && node --experimental-strip-types scripts/deploy-target.mjs production"
   },

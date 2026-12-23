@@ -248,7 +248,7 @@ test('CSP headers allow only the configured Supabase origin and preserve securit
   assert.match(productionHeaders, /connect-src 'self' https:\/\/zbqqrgfnerqrwesfxnnl\.supabase\.co;/)
   assert.doesNotMatch(productionHeaders, /\*\.supabase\.co/)
   assert.doesNotMatch(productionHeaders, /yiwamyomwnejkwhpugcq\.supabase\.co/)
-  assert.match(productionHeaders, /default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self';/)
+  assert.match(productionHeaders, /default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self';/)
   assert.match(productionHeaders, /object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests/)
   assert.match(productionHeaders, /X-Frame-Options: DENY/)
   assert.match(productionHeaders, /Strict-Transport-Security: max-age=31536000; includeSubDomains/)

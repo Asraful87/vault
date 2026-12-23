@@ -1,0 +1,127 @@
+/* ==========================================================================
+   Ashraful Vault — Design tokens (Phase 1 foundation)
+   Scoped under the `--ds-` prefix so Phase 2+ can migrate legacy styles
+   incrementally without changing encryption, data, or routing behavior.
+   ========================================================================== */
+
+:root {
+  color-scheme: dark;
+
+  /* Typography */
+  --ds-font-sans: 'Inter Variable', Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --ds-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+  --ds-text-xs: 0.6875rem;
+  --ds-text-sm: 0.75rem;
+  --ds-text-base: 0.8125rem;
+  --ds-text-md: 0.875rem;
+  --ds-text-lg: 1rem;
+  --ds-text-xl: 1.25rem;
+  --ds-text-2xl: 1.625rem;
+  --ds-text-3xl: 2rem;
+  --ds-leading-tight: 1.25;
+  --ds-leading-normal: 1.55;
+  --ds-leading-relaxed: 1.7;
+  --ds-tracking-tight: -0.022em;
+  --ds-tracking-label: 0.08em;
+
+  /* Canvas & surfaces (near-black, layered graphite) */
+  --ds-color-canvas: #07090e;
+  --ds-color-bg: #0b0e14;
+  --ds-color-sidebar: #0d1017;
+  --ds-color-surface: #12161f;
+  --ds-color-surface-raised: #171c27;
+  --ds-color-surface-overlay: #1c2230;
+  --ds-color-surface-hover: #222938;
+  --ds-color-inverse: #f5f7fc;
+
+  /* Borders & dividers */
+  --ds-color-border-soft: rgba(255, 255, 255, 0.06);
+  --ds-color-border: rgba(255, 255, 255, 0.09);
+  --ds-color-border-strong: rgba(255, 255, 255, 0.16);
+  --ds-color-border-focus: #7c84ff;
+
+  /* Text */
+  --ds-color-text: #eef1f8;
+  --ds-color-text-muted: #9aa3b8;
+  --ds-color-text-subtle: #6f7789;
+  --ds-color-text-on-accent: #ffffff;
+
+  /* Accent — restrained indigo-violet */
+  --ds-color-accent: #6e77ff;
+  --ds-color-accent-hover: #838bff;
+  --ds-color-accent-pressed: #5b63e8;
+  --ds-color-accent-soft: rgba(110, 119, 255, 0.15);
+  --ds-color-accent-soft-strong: rgba(110, 119, 255, 0.24);
+  --ds-color-accent-border: rgba(124, 132, 255, 0.38);
+
+  /* Status */
+  --ds-color-success: #57d39a;
+  --ds-color-success-soft: rgba(87, 211, 154, 0.13);
+  --ds-color-warning: #e9be6c;
+  --ds-color-warning-soft: rgba(233, 190, 108, 0.12);
+  --ds-color-danger: #ff7b86;
+  --ds-color-danger-hover: #ff929b;
+  --ds-color-danger-soft: rgba(255, 123, 134, 0.13);
+  --ds-color-info: #6cb8ff;
+  --ds-color-info-soft: rgba(108, 184, 255, 0.13);
+
+  /* Semantic surface aliases */
+  --ds-bg-canvas: var(--ds-color-canvas);
+  --ds-bg-page: var(--ds-color-bg);
+  --ds-bg-surface: var(--ds-color-surface);
+  --ds-bg-raised: var(--ds-color-surface-raised);
+  --ds-bg-overlay: var(--ds-color-surface-overlay);
+
+  /* Radii */
+  --ds-radius-xs: 6px;
+  --ds-radius-sm: 8px;
+  --ds-radius-md: 10px;
+  --ds-radius-lg: 14px;
+  --ds-radius-xl: 18px;
+  --ds-radius-2xl: 24px;
+  --ds-radius-pill: 999px;
+
+  /* Spacing (4px base scale) */
+  --ds-space-1: 0.25rem;
+  --ds-space-2: 0.5rem;
+  --ds-space-3: 0.75rem;
+  --ds-space-4: 1rem;
+  --ds-space-5: 1.25rem;
+  --ds-space-6: 1.5rem;
+  --ds-space-7: 2rem;
+  --ds-space-8: 2.5rem;
+  --ds-space-9: 3rem;
+  --ds-space-10: 4rem;
+
+  /* Elevation */
+  --ds-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32);
+  --ds-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.36);
+  --ds-shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.52);
+  --ds-shadow-xl: 0 32px 100px rgba(0, 0, 0, 0.62);
+  --ds-shadow-accent: 0 10px 30px rgba(99, 107, 255, 0.32);
+  --ds-shadow-focus: 0 0 0 3px rgba(110, 119, 255, 0.32);
+
+  /* Glass */
+  --ds-blur-glass: 16px;
+  --ds-glass-bg: rgba(14, 17, 24, 0.82);
+  --ds-glass-border: rgba(255, 255, 255, 0.11);
+
+  /* Motion */
+  --ds-ease-standard: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --ds-ease-emphasized: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ds-duration-fast: 120ms;
+  --ds-duration-base: 180ms;
+  --ds-duration-slow: 280ms;
+
+  /* Layering */
+  --ds-z-sticky: 10;
+  --ds-z-overlay: 60;
+  --ds-z-modal: 80;
+  --ds-z-toast: 100;
+
+  /* Layout */
+  --ds-sidebar-width: 252px;
+  --ds-topbar-height: 64px;
+  --ds-content-max: 1360px;
+  --ds-touch-target: 44px;
+}

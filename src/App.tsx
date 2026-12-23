@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import {
   Archive,
   ArrowUpDown,
@@ -11,13 +11,7 @@ import {
   Download,
   Eye,
   EyeOff,
-  File,
-  FileArchive,
-  FileAudio,
-  FileCode2,
-  FileImage,
   FileText,
-  FileVideo,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -64,6 +58,13 @@ import {
   type VaultSecuritySettings,
 } from './lib/localVault'
 import { createEncryptedBackup, readEncryptedBackup } from './lib/backup'
+import { formatBytes, formatDate } from './lib/format'
+import { PreviewSessionHandle } from './lib/previewFlow'
+import { createLocalPreviewRequest } from './lib/localPreview'
+import type { PreviewRequest } from './lib/previewRequest'
+import { Modal } from './components/Modal'
+import { FileTypeIcon } from './components/FileTypeIcon'
+import { PreviewDialog } from './components/preview/PreviewDialog'
 import { CloudVault } from './components/CloudVault'
 
 interface WritableFile {
@@ -99,18 +100,6 @@ interface VaultFolder {
   parentId?: string
 }
 
-interface FilePreview {
-  id: string
-  name: string
-  type: string
-  kind: 'image' | 'video' | 'audio' | 'pdf' | 'text' | 'unsupported'
-  url?: string
-  text?: string
-  size: string
-  loading: boolean
-  error?: string
-}
-
 function metadataForDocument(
   document: VaultDocument,
   trashed: boolean,
@@ -140,103 +129,6 @@ const secondaryNavItems = [
   { name: 'Storage' as Section, icon: HardDrive },
   { name: 'Settings' as Section, icon: Settings },
 ]
-
-interface ModalProps {
-  children: ReactNode
-  labelledBy: string
-  onClose?: () => void
-  className?: string
-}
-
-function Modal({ children, labelledBy, onClose, className = '' }: ModalProps) {
-  const dialogRef = useRef<HTMLDivElement>(null)
-  const closeRef = useRef(onClose)
-
-  useEffect(() => {
-    closeRef.current = onClose
-  }, [onClose])
-
-  useEffect(() => {
-    const previousFocus = document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null
-    const dialog = dialogRef.current
-    const firstFocusable = dialog?.querySelector<HTMLElement>(
-      'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"]',
-    )
-    ;(firstFocusable ?? dialog)?.focus()
-
-    function trapFocus(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
-        closeRef.current?.()
-        return
-      }
-      if (event.key !== 'Tab' || !dialog) return
-      const focusable = Array.from(dialog.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"]',
-      ))
-      if (focusable.length === 0) {
-        event.preventDefault()
-        dialog.focus()
-      } else if (event.shiftKey && document.activeElement === focusable[0]) {
-        event.preventDefault()
-        focusable[focusable.length - 1].focus()
-      } else if (!event.shiftKey && document.activeElement === focusable[focusable.length - 1]) {
-        event.preventDefault()
-        focusable[0].focus()
-      }
-    }
-
-    document.addEventListener('keydown', trapFocus)
-    return () => {
-      document.removeEventListener('keydown', trapFocus)
-      if (previousFocus?.isConnected) previousFocus.focus()
-    }
-  }, [])
-
-  return (
-    <div
-      className="modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) closeRef.current?.()
-      }}
-    >
-      <div
-        ref={dialogRef}
-        className={`folder-dialog ${className}`}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={labelledBy}
-        tabIndex={-1}
-      >
-        {children}
-      </div>
-    </div>
-  )
-}
-
-function FileTypeIcon({ name, type }: { name: string; type?: string }) {
-  const extension = name.split('.').pop()?.toLowerCase()
-  const Icon = type?.startsWith('image/') || ['jpg', 'jpeg', 'png', 'gif', 'svg', 'webp'].includes(extension ?? '')
-    ? FileImage
-    : type?.startsWith('video/') || ['mp4', 'mov', 'webm', 'mkv'].includes(extension ?? '')
-      ? FileVideo
-      : type?.startsWith('audio/') || ['mp3', 'wav', 'm4a', 'ogg'].includes(extension ?? '')
-        ? FileAudio
-        : ['zip', 'rar', '7z', 'gz', 'tar'].includes(extension ?? '')
-          ? FileArchive
-          : ['js', 'ts', 'tsx', 'jsx', 'json', 'py', 'html', 'css'].includes(extension ?? '')
-            ? FileCode2
-            : ['pdf', 'doc', 'docx', 'txt', 'rtf', 'md'].includes(extension ?? '')
-              ? FileText
-              : File
-
-  return (
-    <span className="file-icon" aria-hidden="true">
-      <Icon size={19} strokeWidth={1.8} />
-    </span>
-  )
-}
 
 function App() {
   const [cloudMode, setCloudMode] = useState(false)
@@ -291,8 +183,10 @@ function App() {
   const [dragging, setDragging] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const backupInputRef = useRef<HTMLInputElement>(null)
-  const [preview, setPreview] = useState<FilePreview | null>(null)
-  const previewUrlRef = useRef<string | null>(null)
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  const [previewRequest, setPreviewRequest] = useState<PreviewRequest | null>(null)
+  const [previewSession] = useState(() => new PreviewSessionHandle())
+  const previewOpenRef = useRef(0)
   const toastTimerRef = useRef<number | null>(null)
   const [records, setRecords] = useState<EncryptedRecord[]>([])
   const lockChannelRef = useRef<BroadcastChannel | null>(null)
@@ -306,6 +200,21 @@ function App() {
 
   useEffect(() => () => {
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current)
+    previewOpenRef.current += 1
+    previewSession.close()
+  }, [previewSession])
+
+  useEffect(() => {
+    function focusSearch(event: KeyboardEvent) {
+      if (!searchInputRef.current) return
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        searchInputRef.current.focus()
+        searchInputRef.current.select()
+      }
+    }
+    window.addEventListener('keydown', focusSearch)
+    return () => window.removeEventListener('keydown', focusSearch)
   }, [])
 
   function navigate(section: Section) {
@@ -316,14 +225,12 @@ function App() {
     setShowMobileMore(false)
   }
 
-  function lockVault(broadcast = true) {
+  const lockVault = useCallback((broadcast = true) => {
     vaultSessionRef.current += 1
+    previewOpenRef.current += 1
+    previewSession.close()
     if (broadcast) lockChannelRef.current?.postMessage({ type: 'lock' })
-    if (previewUrlRef.current) {
-      URL.revokeObjectURL(previewUrlRef.current)
-      previewUrlRef.current = null
-    }
-    setPreview(null)
+    setPreviewRequest(null)
     setVaultKey(null)
     setVaultFingerprint('')
     setLocked(true)
@@ -356,7 +263,7 @@ function App() {
     setNewMasterPassword('')
     setNewMasterPasswordConfirm('')
     setError('')
-  }
+  }, [previewSession])
 
   useEffect(() => {
     getVaultConfig()
@@ -378,7 +285,7 @@ function App() {
       channel.close()
       lockChannelRef.current = null
     }
-  }, [])
+  }, [lockVault])
 
   useEffect(() => {
     if (locked || !vaultKey) return
@@ -403,7 +310,7 @@ function App() {
       activityEvents.forEach((name) => window.removeEventListener(name, resetTimer))
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
-  }, [locked, vaultKey, securitySettings])
+  }, [locked, vaultKey, securitySettings, lockVault])
 
   async function unlock(event: FormEvent) {
     event.preventDefault()
@@ -542,6 +449,7 @@ function App() {
       const newFingerprint = await getVaultFingerprint()
       const nextRecords = await listEncryptedRecords()
       if (session !== vaultSessionRef.current) return
+      closePreview()
       lockChannelRef.current?.postMessage({ type: 'lock' })
       setVaultKey(newKey)
       setVaultFingerprint(newFingerprint)
@@ -644,13 +552,6 @@ function App() {
       setSaving(false)
       setUploadProgress(null)
     }
-  }
-
-  function formatBytes(bytes: number): string {
-    if (bytes === 0) return '0 B'
-    const units = ['B', 'KB', 'MB', 'GB', 'TB']
-    const unitIndex = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1)
-    return `${(bytes / 1024 ** unitIndex).toFixed(unitIndex === 0 ? 0 : 1)} ${units[unitIndex]}`
   }
 
   function createFolder(event: FormEvent) {
@@ -961,74 +862,55 @@ function App() {
     }
   }
 
-  function previewKind(name: string, type?: string): FilePreview['kind'] {
-    const extension = name.split('.').pop()?.toLowerCase() ?? ''
-    if (type?.startsWith('image/') || ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg', 'avif', 'heic', 'heif'].includes(extension)) return 'image'
-    if (type?.startsWith('video/') || ['mp4', 'webm', 'ogv', 'mov', 'm4v'].includes(extension)) return 'video'
-    if (type?.startsWith('audio/') || ['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac'].includes(extension)) return 'audio'
-    if (type === 'application/pdf' || extension === 'pdf') return 'pdf'
-    if (
-      type?.startsWith('text/')
-      || type === 'application/json'
-      || type === 'application/xml'
-      || type === 'application/javascript'
-      || ['txt', 'md', 'markdown', 'csv', 'tsv', 'json', 'xml', 'html', 'htm', 'css', 'js', 'jsx', 'ts', 'tsx', 'py', 'java', 'c', 'cpp', 'h', 'cs', 'go', 'rs', 'php', 'rb', 'sh', 'yaml', 'yml', 'log', 'sql'].includes(extension)
-    ) return 'text'
-    return 'unsupported'
-  }
-
   function closePreview() {
-    if (previewUrlRef.current) {
-      URL.revokeObjectURL(previewUrlRef.current)
-      previewUrlRef.current = null
-    }
-    setPreview(null)
+    previewOpenRef.current += 1
+    previewSession.close()
+    setPreviewRequest(null)
   }
 
   async function openPreview(id: string) {
     if (!vaultKey) return
     const session = vaultSessionRef.current
+    const key = vaultKey
     const record = records.find((item) => item.id === id && item.kind === 'file')
-    if (!record) return
-    try {
-      const metadata = await decryptRecordMetadata<{ name: string; bytes?: number; type?: string }>(vaultKey, record)
-      if (session !== vaultSessionRef.current) return
-      const kind = previewKind(metadata.name, metadata.type)
-      setPreview({
-        id,
-        name: metadata.name,
-        type: metadata.type || 'application/octet-stream',
-        kind,
-        size: formatBytes(metadata.bytes ?? record.dataLength ?? 0),
-        loading: kind !== 'unsupported',
-      })
-      if (kind === 'unsupported') return
+    if (!record) {
+      setError('This file is no longer available to preview.')
+      return
+    }
+    const fallback = documents.find((item) => item.id === id)
+      ?? trashedDocuments.find((item) => item.id === id)
+    const openId = ++previewOpenRef.current
+    previewSession.close()
+    setPreviewRequest(null)
 
-      const plaintext = await decryptRecordData(vaultKey, record)
-      if (session !== vaultSessionRef.current) return
-      const bytes = new Uint8Array(plaintext)
-      const extension = metadata.name.split('.').pop()?.toLowerCase() ?? ''
-      const mimeType = metadata.type || (extension === 'pdf' ? 'application/pdf' : kind === 'text' ? 'text/plain' : 'application/octet-stream')
-      if (kind === 'text') {
-        if (bytes.byteLength > 5 * 1024 * 1024) {
-          setPreview((current) => current?.id === id ? { ...current, kind: 'unsupported', loading: false, error: 'This text file is larger than the 5 MB preview limit.' } : current)
-          return
-        }
-        setPreview((current) => current?.id === id ? { ...current, text: new TextDecoder().decode(bytes), loading: false } : current)
-        return
-      }
-      if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current)
-      const url = URL.createObjectURL(new Blob([bytes], { type: mimeType }))
-      previewUrlRef.current = url
-      setPreview((current) => current?.id === id ? { ...current, url, loading: false } : current)
+    let metadata: {
+      name?: string
+      bytes?: number
+      type?: string
+      modified?: string
+    } | null = null
+    try {
+      metadata = await decryptRecordMetadata(key, record)
+    } catch {
+      // Fall back to the already-decrypted directory entry so the dialog can
+      // still present its failure card and Download action for damaged records.
+      metadata = null
+    }
+    if (session !== vaultSessionRef.current || openId !== previewOpenRef.current) return
+    if (!metadata && !fallback) {
+      setError('Could not read this file’s metadata for preview.')
+      return
+    }
+    try {
+      const request = createLocalPreviewRequest(key, record, {
+        name: metadata?.name ?? fallback?.name ?? 'Untitled file',
+        bytes: metadata?.bytes ?? fallback?.bytes ?? record.dataLength ?? 0,
+        type: metadata?.type ?? fallback?.type,
+        modified: metadata?.modified ?? fallback?.modified,
+      })
+      setPreviewRequest(request)
     } catch (cause) {
-      if (session === vaultSessionRef.current) {
-        setPreview((current) => current?.id === id ? {
-          ...current,
-          loading: false,
-          error: cause instanceof Error ? cause.message : 'Could not decrypt this file for preview.',
-        } : current)
-      }
+      setError(cause instanceof Error ? cause.message : 'Could not open this file for preview.')
     }
   }
 
@@ -1110,6 +992,7 @@ function App() {
         else nextDocuments.push(item)
       }
       if (session !== vaultSessionRef.current) return
+      closePreview()
       lockChannelRef.current?.postMessage({ type: 'lock' })
       setVaultKey(key)
       setVaultFingerprint(fingerprint)
@@ -1294,7 +1177,7 @@ function App() {
   return (
     <main className="app-shell">
       <aside className="sidebar">
-        <a className="sidebar-brand" href="#overview" onClick={(event) => {
+        <a className="sidebar-brand" href="#overview" aria-label="Ashraful Vault" title="Ashraful Vault" onClick={(event) => {
           event.preventDefault()
           navigate('Overview')
         }}>
@@ -1308,6 +1191,8 @@ function App() {
               key={item.name}
               className={`nav-item ${activeSection === item.name ? 'active' : ''}`}
               onClick={() => navigate(item.name)}
+              aria-label={item.name}
+              title={item.name}
               aria-current={activeSection === item.name ? 'page' : undefined}
             >
               <item.icon size={18} strokeWidth={1.8} />
@@ -1323,6 +1208,8 @@ function App() {
               key={item.name}
               className={`nav-item ${activeSection === item.name ? 'active' : ''}`}
               onClick={() => navigate(item.name)}
+              aria-label={item.name}
+              title={item.name}
               aria-current={activeSection === item.name ? 'page' : undefined}
             >
               <item.icon size={18} strokeWidth={1.8} />
@@ -1361,8 +1248,8 @@ function App() {
           <div className="mobile-brand"><span className="vault-mark"><LockKeyhole size={17} /></span><strong>Ashraful Vault</strong></div>
           <label className="search">
             <Search size={17} aria-hidden="true" />
-            <input aria-label="Search files and folders" placeholder="Search files and folders" value={searchQuery} onChange={(event) => { setSearchQuery(event.target.value); setVisibleLimit(60) }} />
-            {searchQuery && <button className="search-clear" onClick={() => { setSearchQuery(''); setVisibleLimit(60) }} aria-label="Clear search"><X size={15} /></button>}
+            <input ref={searchInputRef} aria-label="Search files and folders" aria-keyshortcuts="Control+K Meta+K" placeholder="Search files and folders" value={searchQuery} onChange={(event) => { setSearchQuery(event.target.value); setVisibleLimit(60) }} />
+            {searchQuery ? <button className="search-clear" onClick={() => { setSearchQuery(''); setVisibleLimit(60) }} aria-label="Clear search"><X size={15} /></button> : <kbd className="ds-kbd search-kbd" aria-hidden="true">⌘K</kbd>}
           </label>
           <span className="local-status"><span className="status-dot" /> Local &amp; encrypted</span>
           <button className="button-secondary cloud-mode-button" onClick={() => setCloudMode(true)}><Cloud size={15} />Cloud vault</button>
@@ -1515,7 +1402,9 @@ function App() {
             <div className="file-table-head"><span>NAME</span><span>SIZE</span><span>LAST UPDATED</span><span className="sr-only">ACTIONS</span></div>
             {pagedDocuments.map((file) => <article onContextMenu={(event) => { event.preventDefault(); setActionItemId(file.id) }} className={`file-row ${selectedIds.has(file.id) ? 'selected' : ''} ${activeSection === 'Trash' ? 'no-select' : ''}`} key={file.id}>
               {activeSection !== 'Trash' && <label className="select-control"><input type="checkbox" checked={selectedIds.has(file.id)} onChange={() => toggleSelection(file.id)} aria-label={`Select ${file.name}`} /><span /></label>}
-              <div className="file-main"><FileTypeIcon name={file.name} type={file.type} /><div className="file-name-block"><button className="file-name file-open" onClick={() => void openPreview(file.id)} title={`Preview ${file.name}`}>{file.name}</button><span>{file.type || 'Encrypted file'}</span></div></div>
+              <div className="file-main"><FileTypeIcon name={file.name} type={file.type} /><div className="file-name-block"><button className="file-name file-open" onClick={() => void openPreview(file.id)} title={`Preview ${file.name}`}>{file.name}</button><span>{file.type || 'Encrypted file'}</span></div>
+                <button type="button" className="file-preview-action" onClick={() => void openPreview(file.id)} aria-label={`Preview ${file.name}`} title={`Preview ${file.name}`}><Eye size={16} /></button>
+              </div>
               <div className="file-meta">{file.size}</div><div className="file-meta">{Number.isNaN(Date.parse(file.modified)) ? file.modified : new Date(file.modified).toLocaleDateString()}</div>
               <button className="item-more" aria-label={`Actions for ${file.name}`} title={`Actions for ${file.name}`} onClick={() => setActionItemId(file.id)}><MoreHorizontal size={18} /></button>
             </article>)}
@@ -1523,7 +1412,8 @@ function App() {
             {pagedDocuments.map((file) => <article onContextMenu={(event) => { event.preventDefault(); setActionItemId(file.id) }} className={`file-card ${selectedIds.has(file.id) ? 'selected' : ''}`} key={file.id}>
               {activeSection !== 'Trash' && <label className="select-control card-select"><input type="checkbox" checked={selectedIds.has(file.id)} onChange={() => toggleSelection(file.id)} aria-label={`Select ${file.name}`} /><span /></label>}
               <FileTypeIcon name={file.name} type={file.type} /><button className="file-name file-open card-file-name" onClick={() => void openPreview(file.id)} title={`Preview ${file.name}`}>{file.name}</button>
-              <div className="card-file-meta"><span>{file.size}</span><span>{Number.isNaN(Date.parse(file.modified)) ? file.modified : new Date(file.modified).toLocaleDateString()}</span></div>
+              <div className="card-file-meta"><span>{file.size}</span><span>{Number.isNaN(Date.parse(file.modified)) ? file.modified : formatDate(file.modified)}</span></div>
+              <button type="button" className="file-preview-action card-preview" onClick={() => void openPreview(file.id)} aria-label={`Preview ${file.name}`} title={`Preview ${file.name}`}><Eye size={16} /></button>
               <button className="item-more card-more" aria-label={`Actions for ${file.name}`} title={`Actions for ${file.name}`} onClick={() => setActionItemId(file.id)}><MoreHorizontal size={18} /></button>
             </article>)}
           </div> : <div className="empty-state">
@@ -1588,36 +1478,14 @@ function App() {
         </Modal>
       )}
       {restoreDialog}
-      {preview && (
+      {previewRequest && (
         <Modal labelledBy="file-preview-title" onClose={closePreview} className="preview-dialog">
-          <div className="dialog-title-row preview-title-row">
-            <div className="preview-heading">
-              <div className="eyebrow">FILE PREVIEW</div>
-              <h2 id="file-preview-title">{preview.name}</h2>
-              <p>{preview.type} · {preview.size}</p>
-            </div>
-            <button className="dialog-close" onClick={closePreview} aria-label="Close preview"><X size={18} /></button>
-          </div>
-          <div className={`preview-content preview-${preview.kind}`} aria-busy={preview.loading}>
-            {preview.loading && <div className="preview-loading"><span className="preview-spinner" />Decrypting preview…</div>}
-            {!preview.loading && preview.error && <div className="preview-unavailable"><File size={28} /><strong>Preview unavailable</strong><p>{preview.error}</p></div>}
-            {!preview.loading && !preview.error && preview.kind === 'image' && preview.url && <img src={preview.url} alt={preview.name} />}
-            {!preview.loading && !preview.error && preview.kind === 'video' && preview.url && <video src={preview.url} controls autoPlay={false}>Your browser cannot play this video.</video>}
-            {!preview.loading && !preview.error && preview.kind === 'audio' && preview.url && <audio src={preview.url} controls>Your browser cannot play this audio.</audio>}
-            {!preview.loading && !preview.error && preview.kind === 'pdf' && preview.url && <iframe src={preview.url} title={`Preview of ${preview.name}`} />}
-            {!preview.loading && !preview.error && preview.kind === 'text' && preview.text !== undefined && (
-              preview.name.toLowerCase().endsWith('.html') || preview.name.toLowerCase().endsWith('.htm')
-                ? <iframe className="html-preview" sandbox="" srcDoc={preview.text} title={`Preview of ${preview.name}`} />
-                : <pre className="text-preview"><code>{preview.text}</code></pre>
-            )}
-            {!preview.loading && !preview.error && preview.kind === 'unsupported' && (
-              <div className="preview-unavailable"><File size={28} /><strong>No in-browser preview for this format</strong><p>You can still download and open <b>{preview.name}</b> in a compatible app.</p></div>
-            )}
-          </div>
-          <div className="dialog-actions preview-actions">
-            <button type="button" className="button-secondary" onClick={closePreview}>Close</button>
-            <button type="button" className="button-primary" onClick={() => void downloadFile(preview.id)}><Download size={15} />Download file</button>
-          </div>
+          <PreviewDialog
+            request={previewRequest}
+            onClose={closePreview}
+            onDownload={() => void downloadFile(previewRequest.id)}
+            sessionHandle={previewSession}
+          />
         </Modal>
       )}
       {actionItem && actionRecord && (
@@ -1625,6 +1493,7 @@ function App() {
           <div className="dialog-title-row"><div><div className="eyebrow">{actionRecord.kind === 'folder' ? 'FOLDER ACTIONS' : 'FILE ACTIONS'}</div><h2 id="item-actions-title">{actionItem.name}</h2></div><button className="dialog-close" onClick={() => setActionItemId(null)} aria-label="Close actions"><X size={18} /></button></div>
           <div className="action-list">
             {actionIsTrash ? <>
+              {actionRecord.kind === 'file' && <button onClick={() => { setActionItemId(null); void openPreview(actionItem.id) }}><Eye size={17} /><span>Preview file</span></button>}
               <button onClick={() => { setActionItemId(null); void restoreFromTrash(actionItem.id) }}><RotateCcw size={17} /><span>Restore from trash</span></button>
               <button className="danger-action" onClick={() => { setActionItemId(null); setDeleteTargetId(actionItem.id) }}><Trash2 size={17} /><span>Delete permanently</span></button>
             </> : <>
