@@ -2384,10 +2384,6 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
   const cloudAvatarStore: CloudAvatarStore | null = (() => {
     if (!session || !cloudKey) return null
     const findPointer = () => avatarItems.find(isAvatarPointerItem)
-    const findAvatar = (id: string) => avatarItems.find(
-      (item): item is DecryptedItem & { metadata: CloudFileMetadata } =>
-        isAvatarFile(item) && item.metadata.avatarRole === 'avatar' && item.record.id === id,
-    )
     const applyLoaded = async () => {
       const loaded = await loadItems(session.access_token, session.user.id, cloudKey)
       applyDecryptedItems(loaded)
@@ -2400,16 +2396,21 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
         await uploadCloudFile(file, undefined, id, undefined, 'avatar')
       },
       async readAvatar(id) {
-        const item = findAvatar(id)
+        const items = await loadItems(session.access_token, session.user.id, cloudKey)
+        const item = items.find(
+          (item): item is DecryptedItem & { metadata: CloudFileMetadata } =>
+            isAvatarFile(item) && item.metadata.avatarRole === 'avatar' && item.record.id === id,
+        )
         if (!item) throw new Error('Avatar record not found')
         const bytes = await readCloudFileBytes(item)
         return { bytes, mimeType: item.metadata.type || 'image/webp' }
       },
       async readPointerId() {
-        const pointer = avatarItems.filter(isAvatarPointerItem)[0]
+        const items = await loadItems(session.access_token, session.user.id, cloudKey)
+        const pointer = items.filter(isAvatarPointerItem)[0]
         const activeId = pointer?.metadata.activeId
         if (activeId) return activeId
-        const avatars = avatarItems.filter(isAvatarFile).filter((item) => item.metadata.avatarRole === 'avatar')
+        const avatars = items.filter(isAvatarFile).filter((item) => item.metadata.avatarRole === 'avatar')
         return avatars.length === 1 ? avatars[0].record.id : null
       },
       async ensurePointer() {
@@ -2419,12 +2420,13 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
         await applyLoaded()
       },
       async writePointerId(id) {
-        let pointer = findPointer()
+        const items = await loadItems(session.access_token, session.user.id, cloudKey)
+        let pointer = items.find(isAvatarPointerItem)
         if (!pointer) {
           const file = new File(['{}'], 'avatar-pointer.json', { type: 'application/json' })
           await uploadCloudFile(file, undefined, crypto.randomUUID(), undefined, 'avatar-pointer')
-          await applyLoaded()
-          pointer = findPointer()
+          const refreshed = await loadItems(session.access_token, session.user.id, cloudKey)
+          pointer = refreshed.find(isAvatarPointerItem)
         }
         if (!pointer) throw new Error('Could not create the avatar pointer')
         const metadata: CloudFileMetadata = { ...pointer.metadata, activeId: id }
