@@ -398,9 +398,9 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
         record: item.record,
         metadata: item.metadata,
       })
-      const blob = await request.reader.readBlob(THUMBNAIL_BYTES, item.metadata.type, undefined, controller.signal)
+      const prefix = await request.reader.readPrefix(THUMBNAIL_BYTES, controller.signal)
       if (controller.signal.aborted) return
-      const url = URL.createObjectURL(blob)
+      const url = URL.createObjectURL(new Blob([new Uint8Array(prefix.bytes)], { type: item.metadata.type }))
       if (controller.signal.aborted) {
         try { URL.revokeObjectURL(url) } catch { /* ignore */ }
         return
