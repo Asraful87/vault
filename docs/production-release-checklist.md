@@ -1,5 +1,14 @@
 # Controlled Production Release Checklist
 
+## Canonical Production Domain
+
+- **Canonical Production URL:** https://asrf.me (custom domain, owner-confirmed)
+- **Previous Pages URL:** https://vault-cg6.pages.dev (may redirect or retain access; do not change without approval)
+- **Cloudflare Pages project:** vault (Production branch: main)
+- **Supabase Site URL:** must be https://asrf.me (verify in Supabase Dashboard)
+- **Supabase redirect allowlist:** must include https://asrf.me authentication callbacks
+- **Password-reset/recovery redirects:** must use https://asrf.me
+
 Status: repository preparation on 2026-12-22. This preparation did **not** commit, push, deploy, run migrations, modify Production data, or change any remote Cloudflare setting.
 
 ## 1. Confirmed completed by the project owner
@@ -13,6 +22,7 @@ Do not redo or re-apply these items:
   - Public sign-up is disabled.
   - The single owner user exists.
   - Both cloud migrations (`20261221221300_cloud_mvp.sql` and `20261222000000_cloud_delete_safety.sql`) have been applied.
+- Migration 4 (`20261223000000_cloud_rename_move_favorites_trash.sql`) is **NOT VERIFIED** in Production. It is required by the current code (trash/restore/favorites/rename/move). Its Production status must be confirmed via read-only SQL inspection before deployment.
   - Production tables and RLS have been verified.
 - Production R2 bucket exists:
   - Bucket name: `ashraful-vault-prod`
@@ -158,6 +168,7 @@ Before an authorized Production deployment:
 - Both cloud migrations applied in Production; tables and RLS verified in Production.
 - Production private R2 bucket `ashraful-vault-prod` exists.
 - Do not re-run either migration; `cloud_delete_safety.sql` is non-idempotent.
+- Migration 4 (`20261223000000_cloud_rename_move_favorites_trash.sql`) status: **NOT VERIFIED**. Required by current code (trash/restore/favorites/rename/move). Confirm via read-only SQL inspection before deployment.
 
 ### Recorded Development verification
 

@@ -17,6 +17,10 @@ export interface CloudApiItem {
 
 export type CloudConfigResponse = CloudKeyConfig | { exists: false }
 
+/** Dispatched when the Worker rejects the session with 401 (expired/invalid). */
+export const CLOUD_UNAUTHORIZED_EVENT = 'cloud:unauthorized'
+export const CLOUD_LOCK_EVENT = 'cloud:lock'
+
 async function request(path: string, token: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers)
   headers.set('Authorization', `Bearer ${token}`)
@@ -26,6 +30,10 @@ async function request(path: string, token: string, init: RequestInit = {}): Pro
     headers.set('Content-Type', 'application/json')
   }
   const response = await fetch(`/api/cloud/${path}`, { ...init, headers })
+  if (response.status === 401) {
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(CLOUD_UNAUTHORIZED_EVENT))
+    throw new Error('Your cloud session has expired. Please sign in again.')
+  }
   if (!response.ok) {
     let message = `Cloud request failed (${response.status})`
     try {

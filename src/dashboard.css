@@ -1,0 +1,29 @@
+.vault-dashboard { display: flex; flex-direction: column; gap: 1.25rem; }
+.vault-dashboard-overview { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.75rem; }
+.vault-dashboard-card { display: flex; align-items: center; gap: 0.75rem; padding: 1rem; border: 1px solid rgba(255,255,255,0.08); border-radius: 12px; background: rgba(255,255,255,0.03); }
+.vault-dashboard-card-icon { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: 10px; background: rgba(99,102,241,0.15); color: #a5b4fc; }
+.vault-dashboard-card strong { display: block; font-size: 1.25rem; }
+.vault-dashboard-card small { color: #9ca3af; }
+.vault-dashboard-quick-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+.vault-dashboard-action { display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.5rem 0.85rem; border: 1px solid rgba(255,255,255,0.1); border-radius: 8px; background: rgba(255,255,255,0.04); color: inherit; cursor: pointer; }
+.vault-dashboard-action:disabled { opacity: 0.5; cursor: not-allowed; }
+.vault-dashboard-empty { display: flex; flex-direction: column; align-items: center; gap: 0.5rem; padding: 2rem; color: #9ca3af; text-align: center; }
+.vault-dashboard-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+.vault-dashboard-panel { border: 1px solid rgba(255,255,255,0.08); border-radius: 12px; padding: 0.85rem; background: rgba(255,255,255,0.02); }
+.vault-dashboard-panel-header { margin-bottom: 0.5rem; }
+.vault-dashboard-panel-header h3 { margin: 0; font-size: 0.95rem; }
+.vault-dashboard-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.25rem; }
+.vault-dashboard-list-item { display: flex; align-items: center; gap: 0.5rem; width: 100%; padding: 0.4rem 0.5rem; border: none; background: transparent; color: inherit; cursor: pointer; border-radius: 6px; text-align: left; }
+.vault-dashboard-list-item:hover { background: rgba(255,255,255,0.05); }
+.vault-dashboard-list-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vault-dashboard-list-item small { color: #9ca3af; }
+.vault-dashboard-muted { color: #9ca3af; font-size: 0.85rem; }
+.vault-dashboard-categories { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 0.5rem; }
+.vault-dashboard-category { display: flex; flex-direction: column; align-items: center; gap: 0.25rem; padding: 0.75rem; border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; background: rgba(255,255,255,0.03); text-align: center; }
+.vault-dashboard-category-icon { font-size: 1.25rem; }
+.vault-dashboard-category strong { font-size: 0.85rem; }
+.vault-dashboard-category small { color: #9ca3af; font-size: 0.75rem; }
+@media (max-width: 768px) {
+  .vault-dashboard-overview { grid-template-columns: 1fr; }
+  .vault-dashboard-grid { grid-template-columns: 1fr; }
+}

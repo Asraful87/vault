@@ -23,6 +23,10 @@ interface VaultConfig {
   checkCiphertext: ArrayBuffer
   settings?: VaultSecuritySettings
   revision?: number
+  savedSearchesIv?: Uint8Array
+  savedSearchesCiphertext?: ArrayBuffer
+  reminderStateIv?: Uint8Array
+  reminderStateCiphertext?: ArrayBuffer
 }
 
 export interface VaultSecuritySettings {
@@ -293,6 +297,119 @@ export async function saveVaultSecuritySettings(settings: VaultSecuritySettings)
     tx.onerror = () => reject(tx.error ?? new Error('Could not save vault security settings'))
     tx.onabort = () => reject(tx.error ?? new Error('Could not save vault security settings'))
   }).finally(() => database.close())
+}
+
+export interface SavedSearchFilter {
+  query?: string
+  tags?: string[]
+  pinned?: boolean | null
+  starred?: boolean | null
+  category?: string | null
+  minSize?: number | null
+  maxSize?: number | null
+  modifiedAfter?: string | null
+}
+
+export interface SavedSearch {
+  id: string
+  name: string
+  query: string
+  filters: SavedSearchFilter
+  sort: string
+  createdAt: string
+  updatedAt: string
+}
+
+const SAVED_SEARCHES_AAD = new TextEncoder().encode('config:saved-searches:v2')
+
+function serializeSavedSearches(searches: SavedSearch[]): ArrayBuffer {
+  return new TextEncoder().encode(JSON.stringify(searches)).buffer
+}
+
+async function encryptSavedSearchesPayload(
+  key: CryptoKey,
+  searches: SavedSearch[],
+): Promise<{ iv: Uint8Array; ciphertext: ArrayBuffer }> {
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const { ciphertext } = await encryptAesGcm(
+    serializeSavedSearches(searches),
+    key,
+    iv,
+    SAVED_SEARCHES_AAD,
+  )
+  return { iv, ciphertext }
+}
+
+async function decryptSavedSearchesPayload(
+  key: CryptoKey,
+  iv: Uint8Array,
+  ciphertext: ArrayBuffer,
+): Promise<SavedSearch[]> {
+  const plaintext = await decryptAesGcm(ciphertext, key, iv, SAVED_SEARCHES_AAD)
+  const json = new TextDecoder().decode(plaintext)
+  const parsed = JSON.parse(json)
+  if (!Array.isArray(parsed)) throw new Error('Saved searches payload is malformed')
+  return parsed as SavedSearch[]
+}
+
+export async function getLocalSavedSearches(key: CryptoKey): Promise<SavedSearch[]> {
+  const config = await getVaultConfig()
+  if (!config) throw new Error('No local vault has been set up')
+  if (!config.savedSearchesIv || !config.savedSearchesCiphertext) return []
+  try {
+    return await decryptSavedSearchesPayload(key, config.savedSearchesIv, config.savedSearchesCiphertext)
+  } catch {
+    // Malformed or undecryptable payload: fail safely with an empty set.
+    return []
+  }
+}
+
+export async function saveLocalSavedSearches(key: CryptoKey, searches: SavedSearch[]): Promise<void> {
+  const config = await getVaultConfig()
+  if (!config) throw new Error('No local vault has been set up')
+  const { iv, ciphertext } = await encryptSavedSearchesPayload(key, searches)
+  const database = await openDatabase()
+  await new Promise<void>((resolve, reject) => {
+    const tx = database.transaction('config', 'readwrite')
+    const store = tx.objectStore('config')
+    const request = store.get(configId)
+    request.onsuccess = () => {
+      const current = request.result as VaultConfig | undefined
+      if (!current) {
+        tx.abort()
+        return
+      }
+      store.put({
+        ...current,
+        savedSearchesIv: iv,
+        savedSearchesCiphertext: ciphertext,
+        revision: (current.revision ?? 0) + 1,
+      })
+    }
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => reject(tx.error ?? new Error('Could not save saved searches'))
+    tx.onabort = () => reject(tx.error ?? new Error('Could not save saved searches'))
+  }).finally(() => database.close())
+}
+
+export function makeSavedSearchId(): string {
+  return crypto.randomUUID()
+}
+
+export function nowISO(): string {
+  return new Date().toISOString()
+}
+
+export function emptySavedSearch(name: string): SavedSearch {
+  return {
+    id: makeSavedSearchId(),
+    name,
+    query: '',
+    filters: {},
+    sort: 'modified',
+    createdAt: nowISO(),
+    updatedAt: nowISO(),
+  }
 }
 
 export async function initializeLocalVault(password: string): Promise<CryptoKey> {
@@ -851,4 +968,75 @@ export async function updateEncryptedRecordMetadata(
       })
     }
   })
+}
+
+export interface ReminderStateEntry {
+  lastNotifiedDay: number
+  notifiedAt: string
+}
+
+export type ReminderState = Record<string, ReminderStateEntry>
+
+const REMINDER_STATE_AAD = new TextEncoder().encode('config:reminder-state:v2')
+
+async function encryptReminderStatePayload(
+  key: CryptoKey,
+  state: ReminderState,
+): Promise<{ iv: Uint8Array; ciphertext: ArrayBuffer }> {
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const plaintext = new TextEncoder().encode(JSON.stringify(state)).buffer
+  const { ciphertext } = await encryptAesGcm(plaintext, key, iv, REMINDER_STATE_AAD)
+  return { iv, ciphertext }
+}
+
+async function decryptReminderStatePayload(
+  key: CryptoKey,
+  iv: Uint8Array,
+  ciphertext: ArrayBuffer,
+): Promise<ReminderState> {
+  const plaintext = await decryptAesGcm(ciphertext, key, iv, REMINDER_STATE_AAD)
+  const parsed = JSON.parse(new TextDecoder().decode(plaintext))
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Reminder state payload is malformed')
+  }
+  return parsed as ReminderState
+}
+
+export async function getLocalReminderState(key: CryptoKey): Promise<ReminderState> {
+  const config = await getVaultConfig()
+  if (!config) throw new Error('No local vault has been set up')
+  if (!config.reminderStateIv || !config.reminderStateCiphertext) return {}
+  try {
+    return await decryptReminderStatePayload(key, config.reminderStateIv, config.reminderStateCiphertext)
+  } catch {
+    return {}
+  }
+}
+
+export async function saveLocalReminderState(key: CryptoKey, state: ReminderState): Promise<void> {
+  const config = await getVaultConfig()
+  if (!config) throw new Error('No local vault has been set up')
+  const { iv, ciphertext } = await encryptReminderStatePayload(key, state)
+  const database = await openDatabase()
+  await new Promise<void>((resolve, reject) => {
+    const tx = database.transaction('config', 'readwrite')
+    const store = tx.objectStore('config')
+    const request = store.get(configId)
+    request.onsuccess = () => {
+      const current = request.result as VaultConfig | undefined
+      if (!current) {
+        tx.abort()
+        return
+      }
+      store.put({
+        ...current,
+        reminderStateIv: iv,
+        reminderStateCiphertext: ciphertext,
+        revision: (current.revision ?? 0) + 1,
+      })
+    }
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => reject(tx.error ?? new Error('Could not save reminder state'))
+    tx.onabort = () => reject(tx.error ?? new Error('Could not save reminder state'))
+  }).finally(() => database.close())
 }

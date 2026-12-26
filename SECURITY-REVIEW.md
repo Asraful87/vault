@@ -9,6 +9,7 @@ This document records the pre-production security review of the cloud Pages Func
 - Production Supabase project `ashraful-vault-prod` exists with project ref `zbqqrgfnerqrwesfxnnl` and public origin `https://zbqqrgfnerqrwesfxnnl.supabase.co`.
 - Public sign-up is disabled and the single owner user exists.
 - Both cloud migrations (`20261221221300_cloud_mvp.sql` and `20261222000000_cloud_delete_safety.sql`) have been applied, and Production tables and RLS have been verified. Do not re-run `20261222000000_cloud_delete_safety.sql`; it is non-idempotent.
+- Migration 4 (`20261223000000_cloud_rename_move_favorites_trash.sql`) is **NOT VERIFIED** in Production. It is required by the current code (trash/restore/favorites/rename/move). Its Production status must be confirmed via read-only SQL inspection before deployment. Do not re-run it if already applied; it is non-idempotent.
 - Private Production R2 bucket `ashraful-vault-prod` exists.
 - Development Supabase project uses origin `https://yiwamyomwnejkwhpugcq.supabase.co`; Development R2 bucket `ashraful-vault-dev` exists.
 - The remote Cloudflare Pages Production `VAULT_BUCKET` binding still points to `ashraful-vault-dev` and must be corrected manually in the Cloudflare Dashboard to `ashraful-vault-prod`. Repository configuration does not modify remote settings.

@@ -24,6 +24,23 @@ export interface CloudFileMetadata {
   bytes: number
   modified: string
   parentId?: string
+  /** Optional encrypted custom search aliases. Omitted in older records. */
+  keywords?: string[]
+  starred?: boolean
+  pinned?: boolean
+  tags?: string[]
+  /** SHA-256 hex digest of decrypted file content (client-side, stored encrypted). */
+  contentFingerprint?: string
+  /** The `modified` timestamp at which contentFingerprint was computed. */
+  fingerprintModified?: string
+  /** Expiry date as ISO YYYY-MM-DD. */
+  expiryDate?: string | null
+  reminderEnabled?: boolean
+  reminderDays?: number[]
+  documentCategory?: string
+  avatarRole?: 'avatar' | 'avatar-pointer'
+  /** Active avatar file ID for encrypted avatar-pointer records. */
+  activeId?: string
   chunkSize: number
   chunkIvs: string[]
   wrappedDek: string
@@ -36,7 +53,16 @@ export interface CloudFolderMetadata {
   kind: 'folder'
   name: string
   parentId?: string
+  /** Optional encrypted custom search aliases. Omitted in older records. */
+  keywords?: string[]
   modified: string
+  starred?: boolean
+  pinned?: boolean
+  tags?: string[]
+  expiryDate?: string | null
+  reminderEnabled?: boolean
+  reminderDays?: number[]
+  documentCategory?: string
   migrationSourceId?: string
   migrationFingerprint?: string
 }

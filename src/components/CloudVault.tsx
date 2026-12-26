@@ -7,6 +7,7 @@ import {
   Cloud,
   Download,
   Eye,
+  EyeOff,
   FileText,
   Folder,
   FolderPlus,
@@ -16,15 +17,21 @@ import {
   List,
   LockKeyhole,
   LogOut,
+  Pencil,
+  Pin,
   RefreshCw,
+  RotateCcw,
   Search,
   Shield,
   Star,
+  Tag,
   Trash2,
   Upload,
   X,
 } from 'lucide-react'
-import { cloudBinary, cloudJson, createCloudConfig, fetchCloudConfig, indexCloudItemParent, listCloudFavorites, listCloudItems, listCloudTrashItems, listUnindexedCloudItems, recoverCloudConfig, renameCloudItem, restoreCloudItem, toggleCloudFavorite, trashCloudItem, type CloudApiItem } from '../lib/cloudApi'
+import { cloudBinary, CLOUD_UNAUTHORIZED_EVENT, CLOUD_LOCK_EVENT, cloudJson, createCloudConfig, fetchCloudConfig, indexCloudItemParent, listCloudFavorites, listCloudItems, listCloudTrashItems, listUnindexedCloudItems, recoverCloudConfig, renameCloudItem, restoreCloudItem, toggleCloudFavorite, trashCloudItem, type CloudApiItem } from '../lib/cloudApi'
+import { createCloudSavedSearch, deleteCloudSavedSearch, isSavedSearchMetadata, loadCloudSavedSearches, type CloudSavedSearch, updateCloudSavedSearch } from '../lib/cloudSavedSearches'
+import { requestOwnerPasswordReset, reduceAuthEvent, signInWithOwner, type AuthSessionState, type CloudAuthClient } from '../lib/cloudAuth'
 import { readEncryptedBackup } from '../lib/backup'
 import {
   CLOUD_CHUNK_SIZE,
@@ -59,6 +66,7 @@ import {
 import { formatBytes, formatDate } from '../lib/format'
 import { PreviewSessionHandle } from '../lib/previewFlow'
 import { createCloudPreviewRequest } from '../lib/cloudPreview'
+import { classifyPreview } from '../lib/filePreview'
 import type { PreviewRequest } from '../lib/previewRequest'
 import {
   CLOUD_AUTO_LOCK_TIMEOUTS,
@@ -69,13 +77,51 @@ import {
 } from '../lib/cloudAutoLock'
 import { clearSelection, selectVisible, toggleSelection } from '../lib/cloudSelection'
 import {
+  MemoryZipSink,
+  createWritableZipSink,
+  describeFolderZipOutcome,
+  folderZipProgressPercent,
+  initialFolderZipProgress,
+  planFolderArchive,
+  writeFolderZip,
+  zipFileNameForFolder,
+  type FolderArchiveItem,
+  type FolderZipProgress,
+} from '../lib/folderArchive'
+import { openCloudZipFile } from '../lib/folderSources'
+import { isAbortError, type ZipSink } from '../lib/zipWriter'
+import {
   getVaultSecuritySettings,
   saveVaultSecuritySettings,
+  type SavedSearch,
 } from '../lib/localVault'
+import { getExpiryStatus, daysUntilExpiry, getExpiryLabel, todayISO } from '../lib/expiry'
+import { findDueReminders, showBrowserNotification, type DueReminder } from '../lib/reminder'
+import type { ReminderState } from '../lib/localVault'
 import { Modal } from './Modal'
+import { TransferFromLocalPanel } from './TransferFromLocalPanel'
 import { FileTypeIcon } from './FileTypeIcon'
 import { PreviewDialog } from './preview/PreviewDialog'
+import { KeywordDialog } from './search/KeywordDialog'
+import { SearchResultsPanel } from './search/SearchResultsPanel'
+import { useSearchWorkspace } from './search/useSearchWorkspace'
+import { normalizeCustomKeywords } from '../lib/search/keywords'
+import { resolveOwnerEmail } from '../lib/ownerIdentity'
+import { loadCloudAvatar, removeCloudAvatar, replaceCloudAvatar, type CloudAvatarStore } from '../lib/cloudAvatar'
+import { defaultSquareCrop, processAvatarImage, validateAvatarBytes, validateAvatarFile } from '../lib/avatar'
+import { createAvatarObjectUrl, revokeAvatarObjectUrl } from '../lib/avatarStorage'
+import { Avatar } from './Avatar'
+import { AvatarEditor } from './AvatarEditor'
+import '../avatar.css'
+import { folderPathFor, indexFoldersById } from '../lib/search/paths'
+import type { SearchEntity } from '../lib/search/types'
+import { createCloudPreviewReader } from '../lib/previewSources'
+import type { PreviewReader } from '../lib/previewReader'
+import { VaultDashboard } from './VaultDashboard'
+import '../dashboard.css'
 import '../CloudVault.css'
+
+const THUMBNAIL_BYTES = 200 * 1024
 
 interface DecryptedItem {
   record: CloudApiItem
@@ -84,6 +130,8 @@ interface DecryptedItem {
 
 interface CloudFileWriter {
   write(chunk: Uint8Array): Promise<void>
+  truncate?(size: number): Promise<void>
+  seek?(position: number): Promise<void>
   close(): Promise<void>
   abort(): Promise<void>
 }
@@ -129,6 +177,90 @@ function isFileMetadata(metadata: CloudMetadata): metadata is CloudFileMetadata 
   return metadata.kind === 'file'
 }
 
+function isAvatarFile(item: DecryptedItem): item is DecryptedItem & { metadata: CloudFileMetadata } {
+  return isFileMetadata(item.metadata) && (item.metadata.avatarRole === 'avatar' || item.metadata.avatarRole === 'avatar-pointer')
+}
+
+function isAvatarPointerItem(item: DecryptedItem): item is DecryptedItem & {
+  metadata: CloudFileMetadata & { avatarRole: 'avatar-pointer'; activeId?: string }
+} {
+  return isFileMetadata(item.metadata) && item.metadata.avatarRole === 'avatar-pointer'
+}
+
+function splitAvatarItems(source: DecryptedItem[]): { user: DecryptedItem[]; avatars: DecryptedItem[] } {
+  const user: DecryptedItem[] = []
+  const avatars: DecryptedItem[] = []
+  for (const item of source) {
+    if (isAvatarFile(item)) avatars.push(item)
+    else user.push(item)
+  }
+  return { user, avatars }
+}
+
+function cloudFolderArchiveItems(
+  items: readonly DecryptedItem[],
+  trashItems: readonly DecryptedItem[],
+): FolderArchiveItem[] {
+  const mapped = new Map<string, FolderArchiveItem>()
+  for (const item of items) {
+    const metadata = item.metadata
+    const status = item.record.status
+    if (isFolderMetadata(metadata)) {
+      mapped.set(item.record.id, {
+        id: item.record.id,
+        kind: 'folder',
+        name: metadata.name,
+        parentId: metadata.parentId,
+        modified: metadata.modified,
+        trashed: status === 'trashed',
+        unavailable: status !== 'complete' && status !== 'trashed'
+          ? 'Folder is not ready for download'
+          : undefined,
+      })
+    } else {
+      mapped.set(item.record.id, {
+        id: item.record.id,
+        kind: 'file',
+        name: metadata.name,
+        parentId: metadata.parentId,
+        size: metadata.bytes,
+        modified: metadata.modified,
+        trashed: status === 'trashed',
+        unavailable: status === 'deleting'
+          ? 'Deletion pending'
+          : status === 'uploading'
+            ? 'Upload not complete'
+            : undefined,
+      })
+    }
+  }
+  for (const item of trashItems) {
+    if (mapped.has(item.record.id)) continue
+    const metadata = item.metadata
+    if (isFolderMetadata(metadata)) {
+      mapped.set(item.record.id, {
+        id: item.record.id,
+        kind: 'folder',
+        name: metadata.name,
+        parentId: metadata.parentId,
+        modified: metadata.modified,
+        trashed: true,
+      })
+    } else {
+      mapped.set(item.record.id, {
+        id: item.record.id,
+        kind: 'file',
+        name: metadata.name,
+        parentId: metadata.parentId,
+        size: metadata.bytes,
+        modified: metadata.modified,
+        trashed: true,
+      })
+    }
+  }
+  return [...mapped.values()]
+}
+
 export function CloudVault({ onBack }: { onBack: () => void }) {
   const [client] = useState<SupabaseClient | null>(() => {
     const url = import.meta.env.VITE_SUPABASE_URL
@@ -139,27 +271,50 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
       })
       : null
   })
+  const authClient = client ? (client.auth as unknown as CloudAuthClient) : null
   const [session, setSession] = useState<Session | null>(null)
   const [sessionLoading, setSessionLoading] = useState(Boolean(client))
   const [passwordResetSession, setPasswordResetSession] = useState(false)
   const [resetPasswordConfirm, setResetPasswordConfirm] = useState('')
-  const [email, setEmail] = useState('')
+  const ownerEmail = resolveOwnerEmail(import.meta.env as { VITE_OWNER_EMAIL?: string })
+  const [showPassword, setShowPassword] = useState(false)
   const [password, setPassword] = useState('')
   const [recoveryCredential, setRecoveryCredential] = useState('')
   const [recoveryMode, setRecoveryMode] = useState(false)
   const [cloudKey, setCloudKey] = useState<CryptoKey | null>(null)
   const [config, setConfig] = useState<CloudKeyConfig | null>(null)
   const [items, setItems] = useState<DecryptedItem[]>([])
-  const [cloudSection, setCloudSection] = useState<'files' | 'security' | 'backup' | 'import' | 'favorites' | 'trash'>('files')
+  const [avatarItems, setAvatarItems] = useState<DecryptedItem[]>([])
+  const [cloudAvatarUrl, setCloudAvatarUrl] = useState<string | null>(null)
+  const [cloudAvatarLoading, setCloudAvatarLoading] = useState(false)
+  const [cloudAvatarFile, setCloudAvatarFile] = useState<File | null>(null)
+  const [showCloudAvatarEditor, setShowCloudAvatarEditor] = useState(false)
+  const [showTransferPanel, setShowTransferPanel] = useState(false)
+  const cloudAvatarObjectUrlRef = useRef<string | null>(null)
+  const cloudAvatarIdRef = useRef<string | null>(null)
+  const cloudAvatarStoreRef = useRef<CloudAvatarStore | null>(null)
+  const cloudAvatarInputRef = useRef<HTMLInputElement>(null)
+  const [cloudSection, setCloudSection] = useState<'dashboard' | 'files' | 'security' | 'backup' | 'import' | 'favorites' | 'trash' | 'duplicates'>('dashboard')
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null)
   const [folderName, setFolderName] = useState('')
   const [showFolderForm, setShowFolderForm] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [viewMode, setViewMode] = useState<'list' | 'grid'>('list')
   const [sortBy, setSortBy] = useState<'modified' | 'name' | 'size'>('modified')
+  const [cloudPinFilter, setCloudPinFilter] = useState<boolean | null>(null)
+  const [cloudTagFilter, setCloudTagFilter] = useState<Set<string>>(new Set())
+  const [cloudExpiryFilter, setCloudExpiryFilter] = useState<string | null>(null)
+  const [tagDraft, setTagDraft] = useState('')
+  const [cloudBulkTagDraft, setCloudBulkTagDraft] = useState('')
+  const [cloudSavedSearches, setCloudSavedSearches] = useState<CloudSavedSearch[]>([])
+  const [cloudSearchNameDraft, setCloudSearchNameDraft] = useState('')
+  const [cloudEditingSearchId, setCloudEditingSearchId] = useState<string | null>(null)
+  const [cloudEditNameDraft, setCloudEditNameDraft] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
+  const [folderZip, setFolderZip] = useState<{ folderId: string; progress: FolderZipProgress } | null>(null)
+  const folderZipAbortRef = useRef<AbortController | null>(null)
   const [recoveryCodeToSave, setRecoveryCodeToSave] = useState('')
   const [backupPassword, setBackupPassword] = useState('')
   const [backupRecoveryCode, setBackupRecoveryCode] = useState('')
@@ -173,11 +328,38 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
   const [preview, setPreview] = useState<{ request: PreviewRequest; item: DecryptedItem } | null>(null)
   const [previewSession] = useState(() => new PreviewSessionHandle())
   const previewOpenRef = useRef(0)
+  const authStateRef = useRef<AuthSessionState>({ session: null, passwordResetSession: false })
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [autoLockSettings, setAutoLockSettings] = useState<CloudAutoLockSettings>(defaultCloudAutoLockSettings)
   const [favoriteIds, setFavoriteIds] = useState<Set<string>>(new Set())
   const [trashItems, setTrashItems] = useState<DecryptedItem[]>([])
-  void [favoriteIds, trashItems]
+  const [cloudReminderState, setCloudReminderState] = useState<ReminderState>({})
+  const [cloudDueReminders, setCloudDueReminders] = useState<DueReminder[]>([])
+  const [duplicateScanProgress, setDuplicateScanProgress] = useState<{ done: number; total: number } | null>(null)
+  const [duplicateScanAbort, setDuplicateScanAbort] = useState<AbortController | null>(null)
+  const [duplicateGroups, setDuplicateGroups] = useState<DecryptedItem[][]>([])
+
+  function applyDecryptedItems(source: DecryptedItem[]): void {
+    const nonSaved = source.filter((item) => !isSavedSearchMetadata(item.metadata))
+    const split = splitAvatarItems(nonSaved)
+    setItems(split.user)
+    setAvatarItems(split.avatars)
+    const mapped: { id: string; metadata: CloudMetadata }[] = nonSaved.map((item) => ({
+      id: item.record.id,
+      metadata: item.metadata,
+    }))
+    void loadCloudSavedSearches(mapped).then((searches) => {
+      setCloudSavedSearches(searches)
+    })
+  }
+  const [contentSearchEnabled, setContentSearchEnabled] = useState(false)
+  const [keywordTargetId, setKeywordTargetId] = useState<string | null>(null)
+  const cloudSessionEpochRef = useRef(0)
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  const [thumbnailUrls, setThumbnailUrls] = useState<Record<string, string>>({})
+  const thumbnailUrlRef = useRef<Record<string, string>>({})
+  const loadedThumbnailIds = useRef<Set<string>>(new Set())
+  const thumbnailAbortControllers = useRef<Map<string, AbortController>>(new Map())
   const [renameTarget, setRenameTarget] = useState<DecryptedItem | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
   const [moveTarget, setMoveTarget] = useState<DecryptedItem | null>(null)
@@ -189,20 +371,82 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
     setPreview(null)
   }
 
+  const revokeThumbnails = useCallback(() => {
+    Object.values(thumbnailUrlRef.current).forEach((url) => {
+      try { URL.revokeObjectURL(url) } catch { /* already revoked */ }
+    })
+    setThumbnailUrls({})
+    thumbnailUrlRef.current = {}
+    loadedThumbnailIds.current.clear()
+    thumbnailAbortControllers.current.forEach((controller) => controller.abort())
+    thumbnailAbortControllers.current.clear()
+  }, [])
+
+  const loadThumbnail = useCallback(async (item: DecryptedItem) => {
+    if (!session || !cloudKey || !isFileMetadata(item.metadata)) return
+    const id = item.record.id
+    if (loadedThumbnailIds.current.has(id)) return
+    const controller = new AbortController()
+    thumbnailAbortControllers.current.set(id, controller)
+    try {
+      const classification = classifyPreview(item.metadata.name, item.metadata.type)
+      if (classification.kind !== 'image') return
+      const request = createCloudPreviewRequest({
+        token: session.access_token,
+        ownerId: session.user.id,
+        key: cloudKey,
+        record: item.record,
+        metadata: item.metadata,
+      })
+      const blob = await request.reader.readBlob(THUMBNAIL_BYTES, item.metadata.type, undefined, controller.signal)
+      if (controller.signal.aborted) return
+      const url = URL.createObjectURL(blob)
+      if (controller.signal.aborted) {
+        try { URL.revokeObjectURL(url) } catch { /* ignore */ }
+        return
+      }
+      setThumbnailUrls((current) => ({ ...current, [id]: url }))
+      thumbnailUrlRef.current[id] = url
+      loadedThumbnailIds.current.add(id)
+    } catch {
+      // Thumbnail generation is optional; fall back to the static file icon.
+    } finally {
+      thumbnailAbortControllers.current.delete(id)
+    }
+  }, [session, cloudKey])
+
   const clearUnlockedState = useCallback(() => {
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(CLOUD_LOCK_EVENT))
+    cloudSessionEpochRef.current += 1
     previewOpenRef.current += 1
     previewSession.close()
+    if (cloudAvatarObjectUrlRef.current) {
+      revokeAvatarObjectUrl(cloudAvatarObjectUrlRef.current)
+      cloudAvatarObjectUrlRef.current = null
+    }
+    cloudAvatarIdRef.current = null
+    setCloudAvatarUrl(null)
+    setCloudAvatarLoading(false)
+    setCloudAvatarFile(null)
+    setShowCloudAvatarEditor(false)
     setPreview(null)
     setCloudKey(null)
     setConfig(null)
     setItems([])
+    setTrashItems([])
+    setFavoriteIds(new Set())
+    setCloudReminderState({})
+    setCloudDueReminders([])
     setActiveFolderId(null)
     setCloudSection('files')
     setSearchQuery('')
+    setContentSearchEnabled(false)
+    setKeywordTargetId(null)
     setFolderName('')
     setShowFolderForm(false)
     setSelectedIds(new Set())
     setPassword('')
+    setShowPassword(false)
     setNewPassword('')
     setConfirmPassword('')
     setRecoveryCredential('')
@@ -215,6 +459,9 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
     setLocalVaultBackupFile(null)
     setLocalBackupRecoveryKey('')
     setProgress(null)
+    folderZipAbortRef.current?.abort()
+    folderZipAbortRef.current = null
+    setFolderZip(null)
     setError('')
     setNotice('')
   }, [previewSession])
@@ -225,9 +472,16 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
   }, [clearUnlockedState])
 
   useEffect(() => () => {
+    cloudSessionEpochRef.current += 1
     previewOpenRef.current += 1
     previewSession.close()
+    folderZipAbortRef.current?.abort()
+    folderZipAbortRef.current = null
   }, [previewSession])
+
+  useEffect(() => {
+    authStateRef.current = { session, passwordResetSession }
+  }, [session, passwordResetSession])
 
   useEffect(() => {
     if (!client) return
@@ -235,14 +489,19 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
     void client.auth.getSession().then(({ data, error: sessionError }) => {
       if (!active) return
       if (sessionError) setError(sessionError.message)
-      setSession(data.session)
+      const next = reduceAuthEvent('INITIAL_SESSION', data.session, { session: null, passwordResetSession: false })
+      authStateRef.current = next
+      setSession(next.session)
+      setPasswordResetSession(next.passwordResetSession)
       setSessionLoading(false)
     })
     const { data: { subscription } } = client.auth.onAuthStateChange((event, nextSession) => {
       if (!active) return
-      if (event === 'PASSWORD_RECOVERY') setPasswordResetSession(true)
-      setSession(nextSession)
-      if (!nextSession) {
+      const next = reduceAuthEvent(event, nextSession, authStateRef.current)
+      authStateRef.current = next
+      setSession(next.session)
+      setPasswordResetSession(next.passwordResetSession)
+      if (!next.session) {
         clearUnlockedState()
       }
     })
@@ -251,6 +510,20 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
       subscription.unsubscribe()
     }
   }, [client, clearUnlockedState])
+
+  useEffect(() => {
+    if (!client) return
+    const onUnauthorized = () => {
+      if (!session) return
+      clearUnlockedState()
+      setPasswordResetSession(false)
+      setSession(null)
+      setNotice('Your cloud session has expired. Please sign in again.')
+      void client.auth.signOut().catch(() => undefined)
+    }
+    window.addEventListener(CLOUD_UNAUTHORIZED_EVENT, onUnauthorized)
+    return () => window.removeEventListener(CLOUD_UNAUTHORIZED_EVENT, onUnauthorized)
+  }, [client, session, clearUnlockedState])
 
   useEffect(() => {
     let active = true
@@ -268,6 +541,47 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
       active = false
     }
   }, [])
+
+  useEffect(() => {
+    if (!session || !cloudKey) return
+    let cancelled = false
+    const check = async () => {
+      if (cancelled) return
+      const today = todayISO()
+      const candidates = items.map((item) => ({
+        id: item.record.id,
+        name: item.metadata.name,
+        expiryDate: item.metadata.expiryDate ?? null,
+        reminderEnabled: item.metadata.reminderEnabled,
+        reminderDays: item.metadata.reminderDays,
+        trashed: false,
+      }))
+      const { due, nextState } = findDueReminders(candidates, cloudReminderState, today)
+      if (cancelled || due.length === 0) return
+      setCloudDueReminders((current) => {
+        const merged = [...current]
+        for (const reminder of due) {
+          if (!merged.some((entry) => entry.id === reminder.id && entry.daysRemaining === reminder.daysRemaining)) {
+            merged.push(reminder)
+          }
+        }
+        return merged
+      })
+      for (const reminder of due) {
+        showBrowserNotification('Cloud document reminder', `${reminder.name}: ${reminder.label} (${reminder.expiryDate})`)
+      }
+      setCloudReminderState(nextState)
+    }
+    void check()
+    const onVisible = () => {
+      if (!document.hidden) void check()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      cancelled = true
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [session, cloudKey, items, cloudReminderState])
 
   useEffect(() => {
     if (!cloudKey || !autoLockSettings) return
@@ -341,20 +655,22 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
 
   async function signIn(event: FormEvent) {
     event.preventDefault()
-    if (!client) return
+    if (!client || !authClient) return
     setBusy(true)
     setError('')
     try {
-      const { data, error: authError } = await client.auth.signInWithPassword({
-        email: email.trim(),
-        password,
-      })
-      if (authError) throw authError
-      if (!data.session) throw new Error('Sign-in did not create an authenticated session')
-      setSession(data.session)
+      const result = await signInWithOwner(authClient, ownerEmail, password)
+      if (!result.ok) {
+        setError(result.error)
+        setPassword('')
+        return
+      }
+      setSession(result.session)
       setPassword('')
-    } catch (cause) {
-      setError(errorMessage(cause, 'Could not sign in'))
+      setShowPassword(false)
+    } catch {
+      setError('Incorrect password or unable to sign in.')
+      setPassword('')
     } finally {
       setBusy(false)
     }
@@ -385,20 +701,17 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
   }
 
   async function sendPasswordReset() {
-    if (!client || !email.trim()) {
-      setError('Enter your account email first')
-      return
-    }
+    if (!client || !authClient) return
     setBusy(true)
     setError('')
+    setPassword('')
     try {
-      const { error: resetError } = await client.auth.resetPasswordForEmail(email.trim(), {
-        redirectTo: window.location.origin,
-      })
-      if (resetError) throw resetError
-      setNotice('Password reset instructions were sent if this account is eligible. After resetting, sign in and use your cloud recovery credential to rewrap the vault key.')
-    } catch (cause) {
-      setError(errorMessage(cause, 'Could not request a password reset'))
+      const result = await requestOwnerPasswordReset(authClient, ownerEmail, window.location.origin)
+      if (result.ok) {
+        setNotice('Password reset instructions were sent if this account is eligible. After resetting, sign in and use your cloud recovery credential to rewrap the vault key.')
+      } else {
+        setError(result.error)
+      }
     } finally {
       setBusy(false)
     }
@@ -407,6 +720,14 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
   async function unlock(event: FormEvent) {
     event.preventDefault()
     if (!session) return
+    if (password.length === 0) {
+      setError('Enter your vault password.')
+      return
+    }
+    if (recoveryMode && recoveryCredential.trim().length === 0) {
+      setError('Enter your cloud recovery credential.')
+      return
+    }
     setBusy(true)
     setError('')
     setNotice('')
@@ -425,7 +746,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
           const existingKey = await unlockCloudKey(password, session.user.id, loaded)
           const decrypted = await loadItems(session.access_token, session.user.id, existingKey)
           setCloudKey(existingKey)
-          setItems(decrypted)
+          applyDecryptedItems(decrypted)
           setPassword('')
           return
         }
@@ -435,7 +756,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
         const decrypted = await loadItems(session.access_token, session.user.id, created.key)
         setConfig(created.config)
         setCloudKey(created.key)
-        setItems(decrypted)
+        applyDecryptedItems(decrypted)
         setPassword('')
         return
       }
@@ -468,7 +789,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
       }
       const decrypted = await loadItems(session.access_token, session.user.id, unlockedKey)
       setCloudKey(unlockedKey)
-      setItems(decrypted)
+      applyDecryptedItems(decrypted)
       setPassword('')
     } catch (cause) {
       if (!recoveryMode && password) {
@@ -483,6 +804,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
         }
       }
       setError(errorMessage(cause, recoveryMode ? 'Cloud key recovery failed' : 'Could not unlock the cloud vault'))
+      setPassword('')
     } finally {
       setBusy(false)
     }
@@ -493,7 +815,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
     setBusy(true)
     setError('')
     try {
-      setItems(await loadItems(session.access_token, session.user.id, cloudKey))
+      applyDecryptedItems(await loadItems(session.access_token, session.user.id, cloudKey))
     } catch (cause) {
       setError(errorMessage(cause, 'Could not refresh cloud files'))
     } finally {
@@ -519,7 +841,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
         method: 'POST',
         body: JSON.stringify({ id, item_kind: 'folder', parent_id: metadata.parentId ?? null, ...encrypted }),
       })
-      setItems(await loadItems(session.access_token, session.user.id, cloudKey))
+      applyDecryptedItems(await loadItems(session.access_token, session.user.id, cloudKey))
       setFolderName('')
       setShowFolderForm(false)
     } catch (cause) {
@@ -570,6 +892,199 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
     }
   }
 
+  async function toggleCloudPin(item: DecryptedItem) {
+    if (!session || !cloudKey) return
+    const pinned = item.metadata.pinned !== true
+    try {
+      const metadata: CloudMetadata = {
+        ...item.metadata,
+        pinned,
+        modified: new Date().toISOString(),
+      }
+      const encrypted = await encryptCloudMetadata(cloudKey, session.user.id, item.record.id, metadata)
+      await renameCloudItem(session.access_token, item.record.id, encrypted.encrypted_metadata, encrypted.metadata_iv)
+      await refresh()
+      setError(pinned ? '' : '')
+    } catch (cause) {
+      setError(errorMessage(cause, 'Could not update pin'))
+    }
+  }
+
+  async function toggleCloudTag(item: DecryptedItem, tag: string) {
+    if (!session || !cloudKey) return
+    const current = Array.isArray(item.metadata.tags) ? [...item.metadata.tags] : []
+    const normalized = tag.trim().toLowerCase()
+    if (!normalized) return
+    const next = current.includes(normalized) ? current.filter((t) => t !== normalized) : [...current, normalized]
+    try {
+      const metadata: CloudMetadata = {
+        ...item.metadata,
+        tags: next,
+        modified: new Date().toISOString(),
+      }
+      const encrypted = await encryptCloudMetadata(cloudKey, session.user.id, item.record.id, metadata)
+      await renameCloudItem(session.access_token, item.record.id, encrypted.encrypted_metadata, encrypted.metadata_iv)
+      await refresh()
+    } catch (cause) {
+      setError(errorMessage(cause, 'Could not update tags'))
+    }
+  }
+
+  async function updateCloudExpiry(item: DecryptedItem, expiryDate: string | null, reminderEnabled?: boolean, reminderDays?: number[]) {
+    if (!session || !cloudKey) return
+    try {
+      const metadata: CloudMetadata = {
+        ...item.metadata,
+        expiryDate,
+        reminderEnabled: reminderEnabled ?? item.metadata.reminderEnabled ?? true,
+        reminderDays: reminderDays ?? item.metadata.reminderDays ?? [30, 15, 7, 1],
+        modified: new Date().toISOString(),
+      }
+      const encrypted = await encryptCloudMetadata(cloudKey, session.user.id, item.record.id, metadata)
+      await renameCloudItem(session.access_token, item.record.id, encrypted.encrypted_metadata, encrypted.metadata_iv)
+      await refresh()
+      setError('')
+    } catch (cause) {
+      setError(errorMessage(cause, 'Could not update expiry date'))
+    }
+  }
+
+  async function applyCloudTagDraft() {
+    if (!tagDraft.trim()) return
+    const targets = tagTargetItems.length > 0 ? tagTargetItems : []
+    if (targets.length === 0) {
+      setError('Select one or more items to apply a tag.')
+      return
+    }
+    try {
+      await Promise.all(targets.map((item) => toggleCloudTag(item, tagDraft)))
+      setTagDraft('')
+      setError('')
+    } catch (cause) {
+      setError(errorMessage(cause, 'Could not apply tag'))
+    }
+  }
+
+  async function cloudBulkPin(pinned: boolean) {
+    if (!session || !cloudKey || selectedIds.size === 0) return
+    const targets = [...visibleFolders, ...visibleFiles].filter((item) => selectedIds.has(item.record.id))
+    try {
+      await Promise.all(targets.map((item) => {
+        const updated = { ...item.metadata, pinned, modified: new Date().toISOString() }
+        return encryptCloudMetadata(cloudKey, session.user.id, item.record.id, updated).then((enc) =>
+          renameCloudItem(session.access_token, item.record.id, enc.encrypted_metadata, enc.metadata_iv),
+        )
+      }))
+      await refresh()
+      setError('')
+    } catch (cause) {
+      setError(errorMessage(cause, 'Could not update pins.'))
+    }
+  }
+
+  async function cloudBulkFavorite(starred: boolean) {
+    if (!session || !cloudKey || selectedIds.size === 0) return
+    const targets = [...visibleFolders, ...visibleFiles].filter((item) => selectedIds.has(item.record.id))
+    try {
+      await Promise.all(targets.map(async (item) => {
+        const isFav = favoriteIds.has(item.record.id)
+        if (starred && !isFav) {
+          await toggleCloudFavorite(session.access_token, item.record.id)
+        } else if (!starred && isFav) {
+          await toggleCloudFavorite(session.access_token, item.record.id)
+        }
+      }))
+      await refresh()
+      setError('')
+    } catch (cause) {
+      setError(errorMessage(cause, 'Could not update favorites.'))
+    }
+  }
+
+  async function cloudBulkTagAdd() {
+    if (!cloudBulkTagDraft.trim() || selectedIds.size === 0) return
+    const targets = [...visibleFolders, ...visibleFiles].filter((item) => selectedIds.has(item.record.id))
+    try {
+      await Promise.all(targets.map((item) => toggleCloudTag(item, cloudBulkTagDraft)))
+      setCloudBulkTagDraft('')
+      setError('')
+    } catch (cause) {
+      setError(errorMessage(cause, 'Could not apply tag.'))
+    }
+  }
+
+  async function saveCloudSearch() {
+    if (!session || !cloudKey) return
+    const name = cloudSearchNameDraft.trim()
+    if (!name) return
+    if (cloudSavedSearches.some((s) => s.name.toLowerCase() === name.toLowerCase())) {
+      setError('A saved search with that name already exists.')
+      return
+    }
+    const search: SavedSearch = {
+      id: crypto.randomUUID(),
+      name,
+      query: searchQuery,
+      filters: {
+        tags: [...cloudTagFilter],
+        pinned: cloudPinFilter,
+        starred: null,
+      },
+      sort: sortBy,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    }
+    try {
+      await createCloudSavedSearch(session.user.id, cloudKey, () => session.access_token, search)
+      await refresh()
+      setCloudSearchNameDraft('')
+      setError('')
+    } catch (cause) {
+      setError(errorMessage(cause, 'Could not save the cloud search.'))
+    }
+  }
+
+  async function renameCloudSearch(itemId: string, name: string) {
+    if (!session || !cloudKey || !name.trim()) return
+    const search = cloudSavedSearches.find((s) => s.itemId === itemId)
+    if (!search) return
+    if (cloudSavedSearches.some((s) => s.itemId !== itemId && s.name.toLowerCase() === name.trim().toLowerCase())) {
+      setError('A saved search with that name already exists.')
+      return
+    }
+    const updated: SavedSearch = { ...search, name: name.trim(), updatedAt: new Date().toISOString() }
+    try {
+      await updateCloudSavedSearch(itemId, session.user.id, cloudKey, () => session.access_token, updated)
+      await refresh()
+      setCloudEditingSearchId(null)
+      setCloudEditNameDraft('')
+      setError('')
+    } catch (cause) {
+      setError(errorMessage(cause, 'Could not rename the saved search.'))
+    }
+  }
+
+  async function deleteCloudSearch(itemId: string) {
+    if (!session || !cloudKey) return
+    try {
+      await deleteCloudSavedSearch(itemId, session.user.id, cloudKey, () => session.access_token)
+      await refresh()
+      setError('')
+    } catch (cause) {
+      setError(errorMessage(cause, 'Could not delete the saved search.'))
+    }
+  }
+
+  function openCloudSearch(search: CloudSavedSearch) {
+    setSearchQuery(search.query ?? '')
+    setCloudTagFilter(new Set(search.filters?.tags ?? []))
+    setCloudPinFilter(search.filters?.pinned ?? null)
+    setSortBy(search.sort as typeof sortBy)
+    setActiveFolderId(null)
+    setCloudSection('files')
+    setNotice('Saved search opened')
+  }
+
   async function moveItemToTrash(item: DecryptedItem) {
     if (!session || !cloudKey) return
     try {
@@ -589,6 +1104,42 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
       setError(errorMessage(cause, 'Could not restore the item'))
     }
   }
+  function findCloudItem(id: string): DecryptedItem | undefined {
+    return items.find((item) => item.record.id === id)
+      ?? trashItems.find((item) => item.record.id === id)
+  }
+
+  function beginCloudKeywords(item: DecryptedItem) {
+    setKeywordTargetId(item.record.id)
+  }
+
+  async function saveCloudKeywords(id: string, keywords: string[]): Promise<void> {
+    if (!session || !cloudKey) throw new Error('Unlock the cloud vault before editing search keywords.')
+    const epoch = cloudSessionEpochRef.current
+    const target = findCloudItem(id)
+    if (!target) throw new Error('This item is no longer available. Refresh and try again.')
+    const normalized = normalizeCustomKeywords(keywords)
+    const metadata: CloudMetadata = isFileMetadata(target.metadata)
+      ? { ...target.metadata, keywords: normalized.length > 0 ? normalized : undefined }
+      : { ...target.metadata, keywords: normalized.length > 0 ? normalized : undefined }
+    const encrypted = await encryptCloudMetadata(cloudKey, session.user.id, target.record.id, metadata)
+    await renameCloudItem(session.access_token, target.record.id, encrypted.encrypted_metadata, encrypted.metadata_iv)
+    if (epoch !== cloudSessionEpochRef.current) return
+    const updated: DecryptedItem = { record: target.record, metadata }
+    setItems((current) => current.map((item) => item.record.id === id ? updated : item))
+    setTrashItems((current) => current.map((item) => item.record.id === id ? updated : item))
+    try {
+      const refreshed = await loadItems(session.access_token, session.user.id, cloudKey)
+      if (epoch === cloudSessionEpochRef.current) applyDecryptedItems(refreshed)
+    } catch {
+      // The encrypted metadata update succeeded; keep the optimistic local copy
+      // until the next manual refresh rather than discarding the change.
+    }
+    if (epoch === cloudSessionEpochRef.current) {
+      setNotice(normalized.length > 0 ? 'Search keywords updated' : 'Search keywords removed')
+    }
+  }
+
   void [applyRename, applyMove, toggleFavorite, moveItemToTrash, restoreFromTrash]
 
   async function uploadCloudFile(
@@ -596,6 +1147,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
     parentId: string | undefined,
     id: string,
     migration?: { sourceId: string; fingerprint: string },
+    avatarRole?: 'avatar' | 'avatar-pointer',
   ) {
     if (!session || !cloudKey) throw new Error('Unlock the cloud vault before uploading')
     let uploadStarted = false
@@ -615,8 +1167,13 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
       }
       const metadata: CloudFileMetadata = {
         kind: 'file',
-        name: file.name,
-        type: file.type || 'application/octet-stream',
+        name: avatarRole === 'avatar' ? 'avatar.webp' : avatarRole === 'avatar-pointer' ? 'avatar-pointer.json' : file.name,
+        type: avatarRole === 'avatar'
+          ? (file.type || 'image/webp')
+          : avatarRole === 'avatar-pointer'
+            ? 'application/json'
+            : (file.type || 'application/octet-stream'),
+        avatarRole,
         bytes: file.size,
         modified: new Date().toISOString(),
         parentId,
@@ -686,7 +1243,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
       for (const file of files) {
         await uploadCloudFile(file, activeFolderId ?? undefined, crypto.randomUUID())
       }
-      setItems(await loadItems(session.access_token, session.user.id, cloudKey))
+      applyDecryptedItems(await loadItems(session.access_token, session.user.id, cloudKey))
     } catch (cause) {
       setError(errorMessage(cause, 'Could not upload cloud file'))
     } finally {
@@ -791,7 +1348,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
         setNotice(`Re-encrypting local backup file ${index + 1} of ${fileEntries.length}. The local vault is unchanged.`)
         await uploadCloudFile(file, parentId, id, { sourceId: entry.id, fingerprint })
       }
-      setItems(await loadItems(session.access_token, session.user.id, cloudKey))
+      applyDecryptedItems(await loadItems(session.access_token, session.user.id, cloudKey))
       setLocalVaultBackupFile(null)
       setLocalBackupRecoveryKey('')
       setNotice(`Local backup import finished. ${trashedCount} trashed file(s) were skipped; the local vault and backup were not modified.`)
@@ -799,6 +1356,147 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
       setError(errorMessage(cause, 'Could not import the local vault backup'))
     } finally {
       setProgress(null)
+      setBusy(false)
+    }
+  }
+
+  function cancelFolderZip() {
+    folderZipAbortRef.current?.abort()
+  }
+
+  async function downloadFolderZip(folder: DecryptedItem) {
+    if (!session || !cloudKey || !isFolderMetadata(folder.metadata) || folderZipAbortRef.current) return
+    if (folder.record.status !== 'complete') {
+      setError('Only completed folders can be downloaded.')
+      return
+    }
+    const token = session.access_token
+    const ownerId = session.user.id
+    const key = cloudKey
+    const archiveItems = cloudFolderArchiveItems(items, trashItems)
+    let plan
+    try {
+      plan = planFolderArchive(archiveItems, folder.record.id)
+    } catch (cause) {
+      setError(errorMessage(cause, 'Could not read this folder'))
+      return
+    }
+    const suggestedName = zipFileNameForFolder(folder.metadata.name)
+    const savePicker = (window as CloudSaveFilePickerWindow).showSaveFilePicker
+    const abortController = new AbortController()
+    folderZipAbortRef.current = abortController
+    let writable: CloudFileWriter | undefined
+    let memorySink: MemoryZipSink | undefined
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      let sink: ZipSink
+      if (savePicker) {
+        let handle
+        try {
+          handle = await savePicker.call(window, { suggestedName })
+        } catch (cause) {
+          if (isAbortError(cause)) return
+          throw cause
+        }
+        if (abortController.signal.aborted || folderZipAbortRef.current !== abortController) return
+        writable = await handle.createWritable()
+        if (abortController.signal.aborted || folderZipAbortRef.current !== abortController) {
+          await writable.abort()
+          writable = undefined
+          return
+        }
+        sink = createWritableZipSink(writable)
+      } else {
+        memorySink = new MemoryZipSink()
+        sink = memorySink
+      }
+      setFolderZip({ folderId: folder.record.id, progress: initialFolderZipProgress(plan) })
+      const result = await writeFolderZip({
+        items: archiveItems,
+        rootId: folder.record.id,
+        sink,
+        signal: abortController.signal,
+        onProgress: (progress) => {
+          if (!abortController.signal.aborted) {
+            setFolderZip({ folderId: folder.record.id, progress })
+          }
+        },
+        shouldFinalize: (summary) => summary.failed.length === 0 || summary.filesWritten > 0,
+        openFile: (entry) => {
+          const archiveItem = items.find((candidate) => candidate.record.id === entry.itemId)
+          if (!archiveItem || archiveItem.record.item_kind !== 'file' || !isFileMetadata(archiveItem.metadata)) {
+            throw new Error('The cloud file record is missing')
+          }
+          return openCloudZipFile({
+            key,
+            ownerId,
+            token,
+            record: archiveItem.record,
+            metadata: archiveItem.metadata,
+            signal: abortController.signal,
+            fetchChunk: cloudBinary,
+          })
+        },
+      })
+      if (!result.finalized) {
+        if (writable) {
+          await writable.abort()
+          writable = undefined
+        }
+        const outcome = describeFolderZipOutcome(result)
+        if (folderZipAbortRef.current === abortController) setError(outcome.message)
+        return
+      }
+      if (abortController.signal.aborted) {
+        if (writable) {
+          await writable.abort()
+          writable = undefined
+        }
+        return
+      }
+      if (writable) {
+        await writable.close()
+        writable = undefined
+      } else if (memorySink) {
+        const blob = memorySink.toBlob()
+        memorySink.clear()
+        memorySink = undefined
+        const url = URL.createObjectURL(blob)
+        const anchor = document.createElement('a')
+        anchor.href = url
+        anchor.download = suggestedName
+        anchor.hidden = true
+        document.body.append(anchor)
+        anchor.click()
+        anchor.remove()
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      }
+      const outcome = describeFolderZipOutcome(result)
+      if (folderZipAbortRef.current !== abortController) return
+      if (outcome.partial) setError(outcome.message)
+      else setNotice(outcome.message)
+    } catch (cause) {
+      if (writable) {
+        try {
+          await writable.abort()
+        } catch {
+          // Keep the original failure; the handle is discarded with this operation.
+        }
+        writable = undefined
+      }
+      if (folderZipAbortRef.current !== abortController) return
+      if (isAbortError(cause)) {
+        setNotice('Folder download cancelled.')
+        return
+      }
+      setError(errorMessage(cause, 'Could not download this folder as a ZIP'))
+    } finally {
+      if (folderZipAbortRef.current === abortController) {
+        folderZipAbortRef.current = null
+        setFolderZip(null)
+      }
       setBusy(false)
     }
   }
@@ -986,7 +1684,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
         } catch (cause) {
           failed.push(`${item.metadata.name} (${errorMessage(cause, 'Could not delete the cloud file')})`)
           try {
-            setItems(await loadItems(session.access_token, session.user.id, cloudKey))
+            applyDecryptedItems(await loadItems(session.access_token, session.user.id, cloudKey))
           } catch {
             // Keep the current list if the refresh fails.
           }
@@ -1007,7 +1705,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
 
   async function changePassword(event: FormEvent) {
     event.preventDefault()
-    if (!client || !session?.user.email || !config || !cloudKey) return
+    if (!client || !authClient || !session || !ownerEmail || !config || !cloudKey) return
     if (newPassword.length < 12 || newPassword !== confirmPassword) {
       setError(newPassword.length < 12 ? 'Use at least 12 characters for the new password' : 'The new passwords do not match')
       return
@@ -1018,13 +1716,9 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
     setNotice('')
     let pendingSaved = false
     try {
-      const { data: reauthenticated, error: authError } = await client.auth.signInWithPassword({
-        email: session.user.email,
-        password,
-      })
-      if (authError) throw authError
-      if (!reauthenticated.session) throw new Error('Password verification did not create a session')
-      const token = reauthenticated.session.access_token
+      const verified = await signInWithOwner(authClient, ownerEmail, password)
+      if (!verified.ok) throw new Error(verified.error)
+      const token = verified.session.access_token
       const changed = await rewrapCloudKey(password, newPassword, session.user.id, config)
       await cloudJson<void>('config/pending', token, { method: 'POST', body: JSON.stringify(changed.config) })
       pendingSaved = true
@@ -1078,19 +1772,15 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
 
   async function exportCloudBackup(event: FormEvent) {
     event.preventDefault()
-    if (!client || !session || !config || !cloudKey || !session.user.email) return
+    if (!client || !authClient || !session || !config || !cloudKey || !ownerEmail || !backupPassword) return
     setBusy(true)
     setError('')
     setNotice('')
     let writer: CloudFileWriter | undefined
     try {
-      const { error: authError } = await client.auth.signInWithPassword({
-        email: session.user.email,
-        password: backupPassword,
-      })
-      if (authError) throw authError
-      const token = (await client.auth.getSession()).data.session?.access_token
-      if (!token) throw new Error('Sign-in expired before backup could start')
+      const verified = await signInWithOwner(authClient, ownerEmail, backupPassword)
+      if (!verified.ok) throw new Error(verified.error)
+      const token = verified.session.access_token
       const itemsToBackUp = await listCloudItems(token)
       if (itemsToBackUp.some((item) => item.status === 'deleting')) {
         throw new Error('Finish pending cloud deletions before exporting a backup')
@@ -1199,20 +1889,16 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
 
   async function restoreCloudBackup(event: FormEvent) {
     event.preventDefault()
-    if (!client || !session || !cloudKey || !session.user.email || !backupFile) return
+    if (!client || !authClient || !session || !cloudKey || !ownerEmail || !backupFile || !backupPassword) return
     closePreview()
     setBusy(true)
     setError('')
     setNotice('')
     let configWasUpdated = false
     try {
-      const { data: authenticated, error: authError } = await client.auth.signInWithPassword({
-        email: session.user.email,
-        password: backupPassword,
-      })
-      if (authError) throw authError
-      const token = authenticated.session?.access_token
-      if (!token) throw new Error('Sign-in expired before backup restore could start')
+      const verified = await signInWithOwner(authClient, ownerEmail, backupPassword)
+      if (!verified.ok) throw new Error(verified.error)
+      const token = verified.session.access_token
       const currentItems = await listCloudItems(token)
       if (currentItems.some((item) => item.status === 'deleting')) {
         throw new Error('Finish pending cloud deletions before restoring a backup')
@@ -1386,7 +2072,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
       }
       if (offset !== backupFile.size) throw new Error('Backup contains unexpected trailing data')
       const refreshed = await loadItems(token, session.user.id, recovered.key)
-      setItems(refreshed)
+      applyDecryptedItems(refreshed)
       setBackupFile(null)
       setBackupRestoreCode('')
       setBackupPassword('')
@@ -1430,21 +2116,111 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
       ? folders.find((item) => item.record.id === folderCursor?.metadata.parentId)
       : undefined
   }
-  const folderQuery = searchQuery.trim().toLowerCase()
-  const visibleFolders = folders
-    .filter((item) => (item.metadata.parentId ?? null) === activeFolderId
-      && item.metadata.name.toLowerCase().includes(folderQuery))
-    .sort((left, right) => left.metadata.name.localeCompare(right.metadata.name))
-  const visibleFiles = files
-    .filter((item) => isFileMetadata(item.metadata)
-      && (item.metadata.parentId ?? null) === activeFolderId
-      && item.metadata.name.toLowerCase().includes(folderQuery))
-    .sort((left, right) => {
-      if (!isFileMetadata(left.metadata) || !isFileMetadata(right.metadata)) return 0
-      if (sortBy === 'name') return left.metadata.name.localeCompare(right.metadata.name)
-      if (sortBy === 'size') return right.metadata.bytes - left.metadata.bytes
-      return Date.parse(right.metadata.modified) - Date.parse(left.metadata.modified)
-    })
+  const visibleFolders = useMemo(() => {
+    const tagFilter = cloudTagFilter
+    return folders
+      .filter((item) => (item.metadata.parentId ?? null) === activeFolderId)
+      .filter((item) => {
+        if (cloudPinFilter === true && item.metadata.pinned !== true) return false
+        if (cloudPinFilter === false && item.metadata.pinned === true) return false
+        if (tagFilter.size > 0) {
+          const tags = Array.isArray(item.metadata.tags) ? item.metadata.tags : []
+          if (![...tagFilter].every((tag) => tags.includes(tag))) return false
+        }
+        if (cloudExpiryFilter) {
+          const expiryDate = item.metadata.expiryDate ?? null
+          const status = getExpiryStatus(expiryDate)
+          const days = expiryDate ? daysUntilExpiry(expiryDate) : null
+          if (cloudExpiryFilter === 'expired' && status !== 'expired') return false
+          if (cloudExpiryFilter === 'today' && status !== 'today') return false
+          if (cloudExpiryFilter === 'week' && (days === null || days < 0 || days > 7)) return false
+          if (cloudExpiryFilter === 'month' && (days === null || days < 0 || days > 30)) return false
+          if (cloudExpiryFilter === 'has' && !expiryDate) return false
+          if (cloudExpiryFilter === 'none' && expiryDate) return false
+        }
+        if (searchQuery.trim()) {
+          const q = searchQuery.trim().toLowerCase()
+          if (!item.metadata.name.toLowerCase().includes(q)) return false
+        }
+        return true
+      })
+      .sort((left, right) => left.metadata.name.localeCompare(right.metadata.name))
+  }, [folders, activeFolderId, cloudPinFilter, cloudTagFilter, cloudExpiryFilter, searchQuery])
+
+  const visibleFiles = useMemo(() => {
+    const tagFilter = cloudTagFilter
+    return items
+      .filter((item) => isFileMetadata(item.metadata))
+      .filter((item) => (item.metadata.parentId ?? null) === activeFolderId)
+      .filter((item) => {
+        if (cloudPinFilter === true && item.metadata.pinned !== true) return false
+        if (cloudPinFilter === false && item.metadata.pinned === true) return false
+        if (tagFilter.size > 0) {
+          const tags = Array.isArray(item.metadata.tags) ? item.metadata.tags : []
+          if (![...tagFilter].every((tag) => tags.includes(tag))) return false
+        }
+        if (cloudExpiryFilter) {
+          const expiryDate = item.metadata.expiryDate ?? null
+          const status = getExpiryStatus(expiryDate)
+          const days = expiryDate ? daysUntilExpiry(expiryDate) : null
+          if (cloudExpiryFilter === 'expired' && status !== 'expired') return false
+          if (cloudExpiryFilter === 'today' && status !== 'today') return false
+          if (cloudExpiryFilter === 'week' && (days === null || days < 0 || days > 7)) return false
+          if (cloudExpiryFilter === 'month' && (days === null || days < 0 || days > 30)) return false
+          if (cloudExpiryFilter === 'has' && !expiryDate) return false
+          if (cloudExpiryFilter === 'none' && expiryDate) return false
+        }
+        if (searchQuery.trim()) {
+          const q = searchQuery.trim().toLowerCase()
+          if (!item.metadata.name.toLowerCase().includes(q)) return false
+        }
+        return true
+      })
+      .sort((left, right) => {
+        if (sortBy === 'name') return left.metadata.name.localeCompare(right.metadata.name)
+        if (sortBy === 'size') return (right.metadata as CloudFileMetadata).bytes - (left.metadata as CloudFileMetadata).bytes
+        return Date.parse(right.metadata.modified) - Date.parse(left.metadata.modified)
+      })
+  }, [items, activeFolderId, cloudPinFilter, cloudTagFilter, cloudExpiryFilter, sortBy, searchQuery])
+
+  const availableCloudTags = useMemo(() => {
+    const tags = new Set<string>()
+    for (const item of visibleFolders.concat(visibleFiles)) {
+      const t = Array.isArray(item.metadata.tags) ? item.metadata.tags : []
+      for (const tag of t) tags.add(tag)
+    }
+    return [...tags].sort()
+  }, [visibleFolders, visibleFiles])
+
+  const tagTargetItems = useMemo(() => {
+    if (selectedIds.size > 0) {
+      const idSet = selectedIds
+      return [...visibleFolders, ...visibleFiles].filter((item) => idSet.has(item.record.id))
+    }
+    return []
+  }, [selectedIds, visibleFolders, visibleFiles])
+
+  useEffect(() => {
+    let active = true
+    const loadVisible = async () => {
+      const imageFiles = visibleFiles.filter((item) => isFileMetadata(item.metadata) && classifyPreview(item.metadata.name, item.metadata.type).kind === 'image')
+      let running = 0
+      for (const item of imageFiles) {
+        if (!active) break
+        while (running >= 3) {
+          await new Promise((resolve) => setTimeout(resolve, 50))
+        }
+        running += 1
+        void loadThumbnail(item).finally(() => { running -= 1 })
+      }
+    }
+    void loadVisible()
+    return () => {
+      active = false
+      revokeThumbnails()
+    }
+  }, [visibleFiles, loadThumbnail, revokeThumbnails])
+
   const cloudStorageUsed = files.reduce(
     (total, item) => total + (isFileMetadata(item.metadata) ? item.metadata.bytes : 0),
     0,
@@ -1466,6 +2242,475 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
   function clearSelected() {
     setSelectedIds(clearSelection())
   }
+
+  async function readCloudFileBytes(item: DecryptedItem): Promise<Uint8Array> {
+    if (!session || !cloudKey || !isFileMetadata(item.metadata)) throw new Error('This item is not an encrypted file')
+    const metadata = item.metadata
+    const dek = await unwrapCloudDek(cloudKey, session.user.id, item.record.id, metadata.wrappedDek, metadata.dekIv)
+    const chunks: Uint8Array[] = []
+    for (let index = 0; index < item.record.chunk_count; index += 1) {
+      const ciphertext = await cloudBinary(`items/${item.record.id}/chunks/${index}`, session.access_token)
+      const iv = decodeBase64(metadata.chunkIvs[index])
+      const plaintext = await decryptFileChunk(
+        dek,
+        {
+          id: encryptedChunkId(item.record.id, index),
+          fileId: item.record.id,
+          index,
+          iv,
+          ciphertext,
+        },
+        item.record.chunk_count,
+        metadata.bytes,
+        metadata.chunkSize,
+      )
+      chunks.push(new Uint8Array(plaintext))
+    }
+    const result = new Uint8Array(metadata.bytes)
+    let offset = 0
+    for (const chunk of chunks) {
+      const end = Math.min(offset + chunk.byteLength, result.byteLength)
+      result.set(chunk.subarray(0, end - offset), offset)
+      offset = end
+    }
+    return result
+  }
+
+  async function computeContentFingerprint(item: DecryptedItem): Promise<string> {
+    if (!session || !cloudKey || !isFileMetadata(item.metadata)) throw new Error('This item is not an encrypted file')
+    if (item.metadata.contentFingerprint && item.metadata.fingerprintModified === item.metadata.modified) {
+      return item.metadata.contentFingerprint
+    }
+    const bytes = await readCloudFileBytes(item)
+    const digest = await sha256(bytes.buffer as ArrayBuffer)
+
+    const metadata: CloudFileMetadata = {
+      ...item.metadata,
+      contentFingerprint: digest,
+      fingerprintModified: item.metadata.modified,
+      modified: item.metadata.modified,
+    }
+    const encrypted = await encryptCloudMetadata(cloudKey, session.user.id, item.record.id, metadata)
+    await renameCloudItem(session.access_token, item.record.id, encrypted.encrypted_metadata, encrypted.metadata_iv)
+    return digest
+  }
+
+  async function scanForDuplicates() {
+    if (!session || !cloudKey) return
+    if (duplicateScanAbort) return
+    const controller = new AbortController()
+    setDuplicateScanAbort(controller)
+    setDuplicateScanProgress({ done: 0, total: 0 })
+    setDuplicateGroups([])
+    setError('')
+    try {
+      const candidates = items.filter((item) => isFileMetadata(item.metadata) && item.record.status === 'complete' && !isSavedSearchMetadata(item.metadata))
+      setDuplicateScanProgress({ done: 0, total: candidates.length })
+      const fingerprintMap = new Map<string, DecryptedItem[]>()
+      for (let index = 0; index < candidates.length; index += 1) {
+        if (controller.signal.aborted) throw new Error('Duplicate scan cancelled')
+        const item = candidates[index]
+        if (!isFileMetadata(item.metadata)) continue
+        let fingerprint: string | null = null
+        try {
+          fingerprint = await computeContentFingerprint(item)
+        } catch {
+          fingerprint = null
+        }
+        if (fingerprint) {
+          const key = `${item.metadata.bytes}|${fingerprint}`
+          const group = fingerprintMap.get(key) ?? []
+          group.push(item)
+          fingerprintMap.set(key, group)
+        }
+        if (!controller.signal.aborted) {
+          setDuplicateScanProgress({ done: index + 1, total: candidates.length })
+        }
+      }
+      if (controller.signal.aborted) throw new Error('Duplicate scan cancelled')
+      const groups = [...fingerprintMap.values()].filter((group) => group.length > 1)
+      groups.sort((left, right) => {
+        const lb = isFileMetadata(left[0].metadata) ? left[0].metadata.bytes : 0
+        const rb = isFileMetadata(right[0].metadata) ? right[0].metadata.bytes : 0
+        return rb - lb
+      })
+      setDuplicateGroups(groups)
+      setNotice(groups.length > 0 ? `Found ${groups.length} duplicate group(s).` : 'No duplicates found.')
+    } catch (cause) {
+      if (controller.signal.aborted) {
+        setNotice('Duplicate scan cancelled.')
+      } else {
+        setError(errorMessage(cause, 'Could not scan for duplicates'))
+      }
+    } finally {
+      setDuplicateScanAbort(null)
+      setDuplicateScanProgress(null)
+    }
+  }
+
+  function cancelDuplicateScan() {
+    duplicateScanAbort?.abort()
+  }
+
+  async function removeDuplicateCopies(selected: DecryptedItem[]) {
+    if (!session || !cloudKey || selected.length === 0) return
+    const totalSize = selected.reduce((sum, item) => sum + (isFileMetadata(item.metadata) ? item.metadata.bytes : 0), 0)
+    const names = selected.map((item) => item.metadata.name).join('\n')
+    if (!window.confirm(`Move ${selected.length} duplicate copy/copies to trash? This will free about ${formatBytes(totalSize)}.\n\n${names}`)) return
+    setBusy(true)
+    setError('')
+    const deleted: string[] = []
+    const failed: string[] = []
+    try {
+      for (const item of selected) {
+        try {
+          await trashCloudItem(session.access_token, item.record.id)
+          deleted.push(item.metadata.name)
+        } catch (cause) {
+          failed.push(`${item.metadata.name} (${errorMessage(cause, 'Could not move to trash')})`)
+        }
+      }
+      await refresh()
+      if (failed.length > 0) {
+        setError(`Moved ${deleted.length} of ${selected.length} to trash. Failed: ${failed.join(', ')}`)
+      } else {
+        setNotice(`Moved ${deleted.length} duplicate copy/copies to trash.`)
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const cloudAvatarStore: CloudAvatarStore | null = (() => {
+    if (!session || !cloudKey) return null
+    const findPointer = () => avatarItems.find(isAvatarPointerItem)
+    const findAvatar = (id: string) => avatarItems.find(
+      (item): item is DecryptedItem & { metadata: CloudFileMetadata } =>
+        isAvatarFile(item) && item.metadata.avatarRole === 'avatar' && item.record.id === id,
+    )
+    const applyLoaded = async () => {
+      const loaded = await loadItems(session.access_token, session.user.id, cloudKey)
+      applyDecryptedItems(loaded)
+    }
+    return {
+      createId: () => crypto.randomUUID(),
+      refresh: applyLoaded,
+      async uploadAvatar(bytes, mimeType, id) {
+        const file = new File([bytes as unknown as BlobPart], 'avatar.webp', { type: mimeType })
+        await uploadCloudFile(file, undefined, id, undefined, 'avatar')
+      },
+      async readAvatar(id) {
+        const item = findAvatar(id)
+        if (!item) throw new Error('Avatar record not found')
+        const bytes = await readCloudFileBytes(item)
+        return { bytes, mimeType: item.metadata.type || 'image/webp' }
+      },
+      async readPointerId() {
+        const pointer = avatarItems.filter(isAvatarPointerItem)[0]
+        const activeId = pointer?.metadata.activeId
+        if (activeId) return activeId
+        const avatars = avatarItems.filter(isAvatarFile).filter((item) => item.metadata.avatarRole === 'avatar')
+        return avatars.length === 1 ? avatars[0].record.id : null
+      },
+      async ensurePointer() {
+        if (findPointer()) return
+        const file = new File(['{}'], 'avatar-pointer.json', { type: 'application/json' })
+        await uploadCloudFile(file, undefined, crypto.randomUUID(), undefined, 'avatar-pointer')
+        await applyLoaded()
+      },
+      async writePointerId(id) {
+        let pointer = findPointer()
+        if (!pointer) {
+          const file = new File(['{}'], 'avatar-pointer.json', { type: 'application/json' })
+          await uploadCloudFile(file, undefined, crypto.randomUUID(), undefined, 'avatar-pointer')
+          await applyLoaded()
+          pointer = findPointer()
+        }
+        if (!pointer) throw new Error('Could not create the avatar pointer')
+        const metadata: CloudFileMetadata = { ...pointer.metadata, activeId: id }
+        const encrypted = await encryptCloudMetadata(cloudKey, session.user.id, pointer.record.id, metadata)
+        await renameCloudItem(session.access_token, pointer.record.id, encrypted.encrypted_metadata, encrypted.metadata_iv)
+      },
+      async deletePointer() {
+        const pointer = findPointer()
+        if (pointer) await requestFileDelete(pointer)
+      },
+      async listAvatarIds() {
+        return avatarItems
+          .filter(isAvatarFile)
+          .filter((item) => item.metadata.avatarRole === 'avatar')
+          .map((item) => item.record.id)
+      },
+      async deleteItem(id) {
+        const item = avatarItems.find((entry) => entry.record.id === id)
+        if (!item) return
+        await requestFileDelete(item)
+      },
+    }
+  })()
+
+  useEffect(() => {
+    cloudAvatarStoreRef.current = cloudAvatarStore
+  }, [cloudAvatarStore])
+
+  useEffect(() => {
+    const store = cloudAvatarStoreRef.current
+    if (!cloudKey || !store) return
+    let cancelled = false
+    const load = async () => {
+      setCloudAvatarLoading(true)
+      try {
+        const activeId = await store.readPointerId()
+        if (cancelled) return
+        if (activeId && activeId === cloudAvatarIdRef.current && cloudAvatarObjectUrlRef.current) return
+        if (cloudAvatarObjectUrlRef.current) {
+          revokeAvatarObjectUrl(cloudAvatarObjectUrlRef.current)
+          cloudAvatarObjectUrlRef.current = null
+        }
+        if (!activeId) {
+          cloudAvatarIdRef.current = null
+          setCloudAvatarUrl(null)
+          return
+        }
+        const avatar = await loadCloudAvatar(store)
+        if (cancelled) return
+        if (!avatar) {
+          cloudAvatarIdRef.current = null
+          setCloudAvatarUrl(null)
+          return
+        }
+        const url = createAvatarObjectUrl(avatar.bytes, avatar.mimeType)
+        cloudAvatarObjectUrlRef.current = url
+        cloudAvatarIdRef.current = avatar.id
+        setCloudAvatarUrl(url)
+      } catch {
+        if (!cancelled) {
+          cloudAvatarIdRef.current = null
+          setCloudAvatarUrl(null)
+        }
+      } finally {
+        if (!cancelled) setCloudAvatarLoading(false)
+      }
+    }
+    void load()
+    return () => {
+      cancelled = true
+      if (cloudAvatarObjectUrlRef.current) {
+        revokeAvatarObjectUrl(cloudAvatarObjectUrlRef.current)
+        cloudAvatarObjectUrlRef.current = null
+      }
+      setCloudAvatarUrl(null)
+      setCloudAvatarLoading(false)
+    }
+    // The store is refreshed through a ref so unrelated item refreshes do not
+    // revoke/rebuild the avatar object URL; cloudKey changes do.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cloudKey])
+
+  async function refreshCloudAvatarDisplay(bytes: Uint8Array, mimeType: string, id: string): Promise<void> {
+    if (cloudAvatarObjectUrlRef.current) revokeAvatarObjectUrl(cloudAvatarObjectUrlRef.current)
+    const url = createAvatarObjectUrl(bytes, mimeType)
+    cloudAvatarObjectUrlRef.current = url
+    cloudAvatarIdRef.current = id
+    setCloudAvatarUrl(url)
+  }
+
+  async function saveCloudAvatarFromBlob(blob: Blob): Promise<void> {
+    if (!session || !cloudKey || !cloudAvatarStore) throw new Error('Unlock the cloud vault before saving an avatar.')
+    const bytes = new Uint8Array(await blob.arrayBuffer())
+    const validated = validateAvatarBytes(bytes)
+    if (!validated.valid) throw new Error(validated.reason ?? 'Invalid avatar image')
+    const processed = await processAvatarImage(blob, defaultSquareCrop(512, 512))
+    const output = new Uint8Array(await processed.blob.arrayBuffer())
+    const epoch = cloudSessionEpochRef.current
+    const avatar = await replaceCloudAvatar(cloudAvatarStore, output, processed.mimeType)
+    if (epoch !== cloudSessionEpochRef.current) return
+    await refreshCloudAvatarDisplay(avatar.bytes, avatar.mimeType, avatar.id)
+    setNotice('Profile picture updated')
+  }
+
+  async function handleCloudAvatarSelected(event: ChangeEvent<HTMLInputElement>): Promise<void> {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file || !cloudKey) return
+    const sizeCheck = validateAvatarFile(file)
+    if (!sizeCheck.valid) {
+      setError(sizeCheck.reason ?? 'Invalid avatar file')
+      return
+    }
+    const bytes = new Uint8Array(await file.arrayBuffer())
+    const contentCheck = validateAvatarBytes(bytes)
+    if (!contentCheck.valid) {
+      setError(contentCheck.reason ?? 'Invalid avatar image')
+      return
+    }
+    setCloudAvatarFile(file)
+    setShowCloudAvatarEditor(true)
+  }
+
+  async function removeCloudAvatarImage(): Promise<void> {
+    if (!cloudKey || !cloudAvatarStore) return
+    if (!window.confirm('Remove your profile picture? It will be replaced by your initials.')) return
+    try {
+      await removeCloudAvatar(cloudAvatarStore)
+      if (cloudAvatarObjectUrlRef.current) {
+        revokeAvatarObjectUrl(cloudAvatarObjectUrlRef.current)
+        cloudAvatarObjectUrlRef.current = null
+      }
+      cloudAvatarIdRef.current = null
+      setCloudAvatarUrl(null)
+      setNotice('Profile picture removed')
+    } catch (cause) {
+      setError(errorMessage(cause, 'Could not remove the profile picture'))
+    }
+  }
+
+  const favoriteItems = useMemo(
+    () => items.filter((item) => favoriteIds.has(item.record.id)),
+    [favoriteIds, items],
+  )
+  const keywordTarget = keywordTargetId ? findCloudItem(keywordTargetId) : undefined
+
+  const cloudFoldersById = useMemo(() => indexFoldersById(
+    [...items, ...trashItems]
+      .filter((item) => isFolderMetadata(item.metadata))
+      .map((item) => ({
+        id: item.record.id,
+        name: item.metadata.name,
+        parentId: item.metadata.parentId,
+      })),
+  ), [items, trashItems])
+
+  const cloudSearchSection = cloudSection === 'files' || cloudSection === 'favorites' || cloudSection === 'trash'
+  const cloudSearchEligible = Boolean(client && session && cloudKey) && cloudSearchSection
+  const cloudSearchActive = cloudSearchEligible && searchQuery.trim().length > 0
+  const cloudSearchScopeLabel = cloudSection === 'favorites'
+    ? 'Favorites'
+    : cloudSection === 'trash'
+      ? 'Trash'
+      : 'the whole Cloud Vault'
+
+  const cloudSearchEntities = useMemo<SearchEntity[]>(() => {
+    if (!cloudSearchEligible) return []
+    const source = cloudSection === 'favorites'
+      ? favoriteItems
+      : cloudSection === 'trash'
+        ? trashItems
+        : items
+    return source.map((item) => {
+      const metadata = item.metadata
+      const isFolder = isFolderMetadata(metadata)
+      const trashed = cloudSection === 'trash' || item.record.status === 'trashed'
+      return {
+        id: item.record.id,
+        kind: isFolder ? 'folder' : 'file',
+        name: metadata.name,
+        type: isFolder ? undefined : metadata.type,
+        parentId: metadata.parentId,
+        path: folderPathFor(metadata.parentId, cloudFoldersById),
+        aliases: normalizeCustomKeywords(metadata.keywords),
+        size: isFolder ? undefined : metadata.bytes,
+        modified: metadata.modified,
+        starred: favoriteIds.has(item.record.id),
+        pinned: metadata.pinned === true,
+        tags: Array.isArray(metadata.tags) ? metadata.tags : [],
+        trashed,
+        unavailable: isFolder
+          ? (item.record.status !== 'complete' && item.record.status !== 'trashed' ? 'Folder is not ready' : undefined)
+          : item.record.status === 'deleting'
+            ? 'Deletion pending'
+            : item.record.status === 'uploading'
+              ? 'Upload not complete'
+              : undefined,
+        contentEligible: !trashed && !isFolder && item.record.status === 'complete',
+      }
+    })
+  }, [cloudFoldersById, cloudSearchEligible, cloudSection, favoriteIds, favoriteItems, items, trashItems])
+
+  function openCloudContentReader(entity: SearchEntity): PreviewReader | null {
+    if (!session || !cloudKey || cloudSection === 'trash') return null
+    const item = items.find((candidate) => candidate.record.id === entity.id)
+    if (!item || !isFileMetadata(item.metadata) || item.record.status !== 'complete') return null
+    try {
+      return createCloudPreviewReader({
+        token: session.access_token,
+        ownerId: session.user.id,
+        key: cloudKey,
+        record: item.record,
+        metadata: item.metadata,
+      })
+    } catch {
+      return null
+    }
+  }
+
+  const cloudSearch = useSearchWorkspace({
+    active: cloudSearchEligible,
+    entities: cloudSearchEntities,
+    query: searchQuery,
+    contentSearchEnabled,
+    openContentReader: openCloudContentReader,
+  })
+
+  function toggleCloudContentSearch(enabled: boolean) {
+    setContentSearchEnabled(enabled)
+    if (!enabled) cloudSearch.clearContentIndex()
+  }
+
+  function openCloudSearchEntity(entity: SearchEntity) {
+    const item = findCloudItem(entity.id)
+    if (entity.kind === 'folder') {
+      if (entity.trashed) {
+        setSearchQuery('')
+        return
+      }
+      setCloudSection('files')
+      setActiveFolderId(entity.id)
+      setSearchQuery('')
+      return
+    }
+    if (item) openCloudPreview(item)
+  }
+
+  useEffect(() => {
+    if (!cloudSearchEligible) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || event.shiftKey) return
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        searchInputRef.current?.focus()
+        searchInputRef.current?.select()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [cloudSearchEligible])
+
+  const clearCloudQuery = () => {
+    setSearchQuery('')
+    searchInputRef.current?.focus()
+  }
+
+  const cloudSearchPanel = cloudSearchActive ? (
+    <SearchResultsPanel
+      headingId="cloud-smart-search-heading"
+      response={cloudSearch.response}
+      isDebouncing={cloudSearch.isDebouncing}
+      scopeLabel={cloudSearchScopeLabel}
+      searchableCount={cloudSearchEntities.length}
+      contentSearchEnabled={contentSearchEnabled}
+      onToggleContentSearch={toggleCloudContentSearch}
+      onClearContentIndex={cloudSearch.clearContentIndex}
+      contentIndexing={cloudSearch.contentIndexing}
+      contentProgress={cloudSearch.contentProgress}
+      contentProcessedCount={cloudSearch.contentProcessedCount}
+      contentCandidateCount={cloudSearch.contentCandidateCount}
+      onOpenFile={openCloudSearchEntity}
+      onOpenFolder={openCloudSearchEntity}
+      onEditKeywords={(entity) => setKeywordTargetId(entity.id)}
+      onClearQuery={clearCloudQuery}
+    />
+  ) : null
 
   if (!client) {
     return (
@@ -1494,13 +2739,50 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
           <p>{session ? 'Unlock the encryption key on this device. Your cloud password is not sent to the vault API.' : 'Private single-owner account. Public registration is not available here.'}</p>
           {error && <div className="cloud-error" role="alert">{error}</div>}
           {notice && <div className="cloud-notice" role="status">{notice}</div>}
-          <form onSubmit={session && passwordResetSession ? completePasswordReset : session ? unlock : signIn}>
-            {!session && <>
-              <label htmlFor="cloud-email">Account email</label>
-              <input id="cloud-email" type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} required />
-            </>}
+          {cloudDueReminders.length > 0 && (
+            <div className="cloud-notice" role="region" aria-label="Document expiry reminders" style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+              <strong style={{ fontSize: '0.8rem' }}>Expiry reminders (session-only)</strong>
+              <small style={{ color: '#9ca3af', fontSize: '0.7rem' }}>Browser notifications are unavailable or denied; reminders appear here while the vault is unlocked.</small>
+              {cloudDueReminders.map((reminder) => (
+                <div key={`${reminder.id}-${reminder.daysRemaining}`} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                  <span style={{ flex: 1, fontSize: '0.78rem' }}>{reminder.name} — {reminder.label} ({reminder.expiryDate})</span>
+                  <button type="button" className="ds-button ds-button--ghost" onClick={() => { const it = items.find((x) => x.record.id === reminder.id); if (it) openCloudPreview(it) }}>Open</button>
+                  <button type="button" className="ds-button ds-button--ghost" onClick={() => setCloudDueReminders((current) => current.filter((entry) => !(entry.id === reminder.id && entry.daysRemaining === reminder.daysRemaining)))}>Dismiss</button>
+                </div>
+              ))}
+            </div>
+          )}
+          <form onSubmit={session && passwordResetSession ? completePasswordReset : session ? unlock : signIn} aria-busy={busy}>
+            {!ownerEmail && !session && <div className="cloud-error" role="alert">This build is not configured with the owner account identity. Sign-in is disabled until the build configuration is corrected.</div>}
             <label htmlFor="cloud-password">{passwordResetSession ? 'New account password' : recoveryMode ? 'New account password' : 'Password'}</label>
-            <input id="cloud-password" type="password" autoComplete={passwordResetSession || recoveryMode ? 'new-password' : 'current-password'} value={password} onChange={(event) => setPassword(event.target.value)} required minLength={passwordResetSession || recoveryMode ? 12 : undefined} />
+            <div className="cloud-password-field">
+              <div className="cloud-password-input">
+                <input
+                  id="cloud-password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete={passwordResetSession || recoveryMode ? 'new-password' : 'current-password'}
+                  value={password}
+                  onChange={(event) => {
+                    setPassword(event.target.value)
+                    if (error) setError('')
+                  }}
+                  required
+                  minLength={passwordResetSession || recoveryMode ? 12 : undefined}
+                  disabled={busy}
+                  aria-invalid={error ? true : undefined}
+                />
+                <button
+                  type="button"
+                  className="cloud-password-toggle"
+                  onClick={() => setShowPassword((visible) => !visible)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  title={showPassword ? 'Hide password' : 'Show password'}
+                  disabled={busy}
+                >
+                  {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                </button>
+              </div>
+            </div>
             {passwordResetSession && <>
               <label htmlFor="reset-password-confirm">Confirm new account password</label>
               <input id="reset-password-confirm" type="password" autoComplete="new-password" value={resetPasswordConfirm} onChange={(event) => setResetPasswordConfirm(event.target.value)} required minLength={12} />
@@ -1509,11 +2791,11 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
               <label htmlFor="recovery-credential">Cloud recovery credential</label>
               <textarea id="recovery-credential" value={recoveryCredential} onChange={(event) => setRecoveryCredential(event.target.value)} rows={3} required autoComplete="off" />
             </>}
-            <button className="cloud-primary" type="submit" disabled={busy}>
+            <button className="cloud-primary" type="submit" disabled={busy || (!session && !ownerEmail)}>
               <LockKeyhole size={16} />{busy ? 'Working…' : passwordResetSession ? 'Set new account password' : session ? recoveryMode ? 'Recover encryption key' : 'Unlock cloud vault' : 'Sign in'}
             </button>
           </form>
-          {!session && <button className="cloud-text-button" type="button" onClick={() => void sendPasswordReset()} disabled={busy}>Forgot password?</button>}
+          {!session && <button className="cloud-text-button" type="button" onClick={() => void sendPasswordReset()} disabled={busy || !ownerEmail}>Forgot password?</button>}
           {session && <button className="cloud-text-button" type="button" onClick={() => setRecoveryMode((current) => !current)}>
             {recoveryMode ? 'Use account password instead' : 'Recover key with recovery credential'}
           </button>}
@@ -1525,6 +2807,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
 
   return (
     <main className="cloud-shell cloud-workspace">
+      <input ref={cloudAvatarInputRef} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(event) => void handleCloudAvatarSelected(event)} />
       <aside className="cloud-sidebar">
         <div className="cloud-brand">
           <span className="cloud-mark"><Cloud size={19} /></span>
@@ -1533,9 +2816,11 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
         <div className="cloud-sidebar-label">WORKSPACE</div>
         <nav className="cloud-nav" aria-label="Cloud workspace">
           {([
+            { id: 'dashboard' as const, label: 'Dashboard', icon: LayoutGrid },
             { id: 'files' as const, label: 'Files', icon: Folder },
             { id: 'favorites' as const, label: 'Favorites', icon: Star },
             { id: 'trash' as const, label: 'Trash', icon: Trash2 },
+            { id: 'duplicates' as const, label: 'Duplicates', icon: Search },
             { id: 'security' as const, label: 'Security', icon: Shield },
             { id: 'backup' as const, label: 'Backup & restore', icon: Archive },
             { id: 'import' as const, label: 'Import local', icon: Upload },
@@ -1559,14 +2844,18 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
           <div className="ds-badge ds-badge--success"><Shield size={12} /> Encrypted</div>
         </div>
         <div className="cloud-account-card">
-          <span className="cloud-avatar"><Cloud size={16} /></span>
+          <Avatar name="Private Cloud" objectUrl={cloudAvatarUrl} size={32} />
           <div className="cloud-account-copy">
-            <strong>{session.user.email ?? 'Cloud account'}</strong>
-            <small>Unlocked on this device</small>
+            <strong>Private Cloud</strong>
+            <small>{cloudAvatarLoading ? 'Loading picture…' : cloudAvatarUrl ? 'Profile picture set' : 'Single-owner Vault'}</small>
           </div>
-          <button type="button" className="ds-icon-button" onClick={lockCloudVault} aria-label="Lock cloud vault" title="Lock cloud vault"><LockKeyhole size={16} /></button>
+          <div className="profile-actions">
+            <button type="button" className="profile-action" onClick={() => cloudAvatarInputRef.current?.click()} aria-label="Change profile picture" title="Change profile picture"><Pencil size={14} /></button>
+            <button type="button" className="profile-action" onClick={() => void removeCloudAvatarImage()} aria-label="Remove profile picture" title="Remove profile picture" disabled={!cloudAvatarUrl}><Trash2 size={14} /></button>
+            <button type="button" className="ds-icon-button" onClick={lockCloudVault} aria-label="Lock cloud vault" title="Lock cloud vault"><LockKeyhole size={16} /></button>
+          </div>
         </div>
-        <button type="button" className="cloud-secondary cloud-sidebar-back" onClick={onBack}><ArrowLeft size={15} />Local vault</button>
+        <button type="button" className="cloud-secondary cloud-sidebar-back" onClick={() => { cancelFolderZip(); onBack() }}><ArrowLeft size={15} />Local vault</button>
       </aside>
 
       <section className="cloud-main">
@@ -1574,8 +2863,29 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
           <div className="cloud-mobile-brand"><span className="cloud-mark"><Cloud size={18} /></span><strong>Cloud vault</strong></div>
           <label className="search cloud-search">
             <Search size={17} aria-hidden="true" />
-            <input aria-label="Search cloud files" placeholder="Search files in this folder" value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} />
-            {searchQuery && <button type="button" className="search-clear" onClick={() => setSearchQuery('')} aria-label="Clear search"><X size={15} /></button>}
+            <input
+              ref={searchInputRef}
+              type="search"
+              aria-label="Search cloud files, folders, and keywords"
+              aria-keyshortcuts="Control+K Meta+K"
+              placeholder={cloudSearchSection
+                ? cloudSection === 'favorites'
+                  ? 'Search Favorites'
+                  : cloudSection === 'trash'
+                    ? 'Search Trash'
+                    : 'Search the whole Cloud Vault'
+                : 'Search is available in file sections'}
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape' && searchQuery) {
+                  event.preventDefault()
+                  setSearchQuery('')
+                }
+              }}
+              disabled={!cloudSearchEligible}
+            />
+            {searchQuery && <button type="button" className="search-clear" onClick={clearCloudQuery} aria-label="Clear search" disabled={!cloudSearchEligible}><X size={15} /></button>}
           </label>
           <div className="cloud-topbar-actions">
             <button type="button" className="ds-button ds-button--secondary cloud-topbar-button" onClick={() => void refresh()} disabled={busy} aria-label="Refresh cloud items"><RefreshCw size={16} /><span>Refresh</span></button>
@@ -1586,7 +2896,28 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
         <div className="cloud-container">
           {error && <div className="cloud-error" role="alert">{error}</div>}
           {notice && <div className="cloud-notice" role="status">{notice}</div>}
+          {cloudDueReminders.length > 0 && (
+            <div className="cloud-notice" role="region" aria-label="Document expiry reminders" style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+              <strong style={{ fontSize: '0.8rem' }}>Expiry reminders (session-only)</strong>
+              <small style={{ color: '#9ca3af', fontSize: '0.7rem' }}>Browser notifications are unavailable or denied; reminders appear here while the vault is unlocked.</small>
+              {cloudDueReminders.map((reminder) => (
+                <div key={`${reminder.id}-${reminder.daysRemaining}`} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                  <span style={{ flex: 1, fontSize: '0.78rem' }}>{reminder.name} — {reminder.label} ({reminder.expiryDate})</span>
+                  <button type="button" className="ds-button ds-button--ghost" onClick={() => { const it = items.find((x) => x.record.id === reminder.id); if (it) openCloudPreview(it) }}>Open</button>
+                  <button type="button" className="ds-button ds-button--ghost" onClick={() => setCloudDueReminders((current) => current.filter((entry) => !(entry.id === reminder.id && entry.daysRemaining === reminder.daysRemaining)))}>Dismiss</button>
+                </div>
+              ))}
+            </div>
+          )}
           {progress && <div className="cloud-progress" role="status"><span>Processing encrypted chunks: {progress.done} of {progress.total}</span><progress value={progress.done} max={progress.total || 1} /></div>}
+          {folderZip && <div className="cloud-progress cloud-folder-zip-progress" role="status" aria-live="polite">
+            <div className="cloud-progress-copy">
+              <span className="cloud-zip-title">Creating ZIP &middot; {folderZip.progress.folderName}<small>{folderZip.progress.currentPath}</small></span>
+              <span className="cloud-progress-actions"><strong>{folderZipProgressPercent(folderZip.progress)}%</strong><button type="button" className="ds-button ds-button--ghost cloud-progress-cancel" onClick={cancelFolderZip}>Cancel</button></span>
+            </div>
+            <progress aria-label="Folder ZIP download progress" max={folderZip.progress.bytesTotal > 0 ? folderZip.progress.bytesTotal : Math.max(1, folderZip.progress.filesTotal)} value={folderZip.progress.bytesTotal > 0 ? folderZip.progress.bytesDone : folderZip.progress.filesDone} />
+            <span className="cloud-zip-meta">{folderZip.progress.filesDone} of {folderZip.progress.filesTotal} files &middot; {formatBytes(folderZip.progress.bytesDone)} of {formatBytes(folderZip.progress.bytesTotal)}</span>
+          </div>}
           {recoveryCodeToSave && <div className="cloud-recovery-box" role="status">
             <strong>Save your recovery credential now</strong>
             <p>Anyone with this credential can recover the vault encryption key. It is shown only during initial setup.</p>
@@ -1601,6 +2932,90 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
             </div>
           </div>}
 
+{cloudSection === 'dashboard' && (
+            <section className="cloud-section" aria-labelledby="cloud-dashboard-title">
+              <div className="cloud-heading cloud-page-heading">
+                <div>
+                  <p className="cloud-eyebrow">OVERVIEW</p>
+                  <h1 id="cloud-dashboard-title">Dashboard</h1>
+                  <p>Quick overview of your encrypted cloud vault.</p>
+                </div>
+              </div>
+              <VaultDashboard
+                items={items.map((item) => ({
+                  id: item.record.id,
+                  kind: isFileMetadata(item.metadata) ? 'file' : 'folder',
+                  name: item.metadata.name,
+                  type: isFileMetadata(item.metadata) ? item.metadata.type : undefined,
+                  bytes: isFileMetadata(item.metadata) ? item.metadata.bytes : undefined,
+                  modified: item.metadata.modified,
+                  parentId: item.metadata.parentId ?? null,
+                  starred: favoriteIds.has(item.record.id),
+                  pinned: item.metadata.pinned === true,
+                  tags: Array.isArray(item.metadata.tags) ? item.metadata.tags : [],
+                }))}
+                onOpenFile={(id) => { const it = items.find((x) => x.record.id === id); if (it) openCloudPreview(it) }}
+                onOpenFolder={(id) => { setCloudSection('files'); setActiveFolderId(id) }}
+                onPreview={(id) => { const it = items.find((x) => x.record.id === id); if (it) openCloudPreview(it) }}
+                onUpload={() => document.querySelector<HTMLInputElement>('input[type="file"][multiple]')?.click()}
+                onCreateFolder={() => { setCloudSection('files'); setShowFolderForm(true) }}
+                onSearch={() => { setCloudSection('files'); searchInputRef.current?.focus() }}
+                onOpenFavorites={() => setCloudSection('favorites')}
+              />
+            </section>
+          )}
+
+          {cloudSection === 'dashboard' && (() => {
+            const today = todayISO()
+            const buckets: Record<string, typeof items> = { expired: [], today: [], week: [], month: [], upcoming: [] }
+            for (const it of items) {
+              if (!isFileMetadata(it.metadata)) continue
+              const expiry = it.metadata.expiryDate ?? null
+              if (!expiry) continue
+              const days = daysUntilExpiry(expiry, today)
+              if (days === null) continue
+              if (days < 0) buckets.expired.push(it)
+              else if (days === 0) buckets.today.push(it)
+              else if (days <= 7) buckets.week.push(it)
+              else if (days <= 30) buckets.month.push(it)
+              else buckets.upcoming.push(it)
+            }
+            const entries = [
+              ['expired', 'Expired'],
+              ['today', 'Expires today'],
+              ['week', 'Within 7 days'],
+              ['month', 'Within 30 days'],
+              ['upcoming', 'Upcoming'],
+            ] as const
+            const total = entries.reduce((sum, [key]) => sum + buckets[key].length, 0)
+            return (
+              <section className="cloud-section cloud-expiry-dashboard" aria-labelledby="cloud-expiry-dashboard-heading">
+                <div className="cloud-heading cloud-page-heading">
+                  <div>
+                    <p className="cloud-eyebrow">EXPIRY</p>
+                    <h2 id="cloud-expiry-dashboard-heading">Document expiry</h2>
+                    <p>{total} tracked</p>
+                  </div>
+                </div>
+                {entries.map(([key, label]) => (
+                  <div key={key} style={{ marginTop: '0.5rem' }}>
+                    <strong style={{ fontSize: '0.8rem' }}>{label} ({buckets[key].length})</strong>
+                    {buckets[key].length === 0 ? null : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', marginTop: '0.25rem' }}>
+                        {buckets[key].map((it) => (
+                          <button key={it.record.id} type="button" className="ds-button ds-button--secondary" style={{ display: 'flex', justifyContent: 'space-between' }} onClick={() => openCloudPreview(it)}>
+                            <span>{it.metadata.name}</span>
+                            <span style={{ fontSize: '0.72rem', opacity: 0.8 }}>{it.metadata.expiryDate} · {getExpiryLabel(getExpiryStatus(it.metadata.expiryDate), daysUntilExpiry(it.metadata.expiryDate ?? ''))}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </section>
+            )
+          })()}
+
           {cloudSection === 'files' && <>
             <div className="cloud-heading cloud-page-heading">
               <div>
@@ -1609,6 +3024,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
                 <p>Names and file contents are encrypted before upload. Previews decrypt chunks locally in this browser.</p>
               </div>
               <div className="cloud-actions">
+                <button type="button" className="ds-button ds-button--secondary" onClick={() => setShowTransferPanel(true)} disabled={busy || !session || !cloudKey}><Upload size={16} /><span>Transfer from Local</span></button>
                 <button type="button" className="ds-button ds-button--secondary" onClick={() => setShowFolderForm((current) => !current)} disabled={busy}><FolderPlus size={16} /><span>New folder</span></button>
                 <label className={`ds-button ds-button--primary cloud-upload ${busy ? 'is-disabled' : ''}`}>
                   <Upload size={16} /><span>Upload files</span>
@@ -1617,6 +3033,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
               </div>
             </div>
 
+            {cloudSearchActive ? cloudSearchPanel : <>
             <nav className="cloud-breadcrumbs" aria-label="Folder path">
               <button type="button" onClick={() => setActiveFolderId(null)} aria-current={!activeFolderId ? 'page' : undefined}>Cloud files</button>
               {folderPath.map((folder) => (
@@ -1655,6 +3072,36 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
                   <button type="button" className={viewMode === 'list' ? 'active' : ''} onClick={() => setViewMode('list')} aria-label="List view" aria-pressed={viewMode === 'list'}><List size={15} /></button>
                   <button type="button" className={viewMode === 'grid' ? 'active' : ''} onClick={() => setViewMode('grid')} aria-label="Grid view" aria-pressed={viewMode === 'grid'}><LayoutGrid size={15} /></button>
                 </div>
+                <div className="cloud-filter-chips">
+                  <button type="button" className={`cloud-filter-chip ${cloudPinFilter === true ? 'active' : ''}`} onClick={() => setCloudPinFilter(cloudPinFilter === true ? null : true)} aria-pressed={cloudPinFilter === true} title="Pinned only"><Pin size={13} /></button>
+                  {availableCloudTags.map((tag) => {
+                    const active = cloudTagFilter.has(tag)
+                    return (
+                      <button key={tag} type="button" className={`cloud-filter-chip ${active ? 'active' : ''}`} onClick={() => { const next = new Set(cloudTagFilter); if (active) next.delete(tag); else next.add(tag); setCloudTagFilter(next) }} aria-pressed={active} title={active ? `Remove ${tag} filter` : `Filter by ${tag}`}>{tag}</button>
+                    )
+                  })}
+                  {cloudTagFilter.size > 0 && <button type="button" className="ds-button ds-button--ghost cloud-clear-tags" onClick={() => setCloudTagFilter(new Set())}>Clear tags</button>}
+                  <div className="cloud-expiry-filters" style={{ display: 'flex', gap: '0.25rem', flexWrap: 'wrap' }}>
+                    {([
+                      ['expired', 'Expired'],
+                      ['today', 'Today'],
+                      ['week', '≤7 days'],
+                      ['month', '≤30 days'],
+                      ['has', 'Has expiry'],
+                      ['none', 'No expiry'],
+                    ] as const).map(([value, label]) => (
+                      <button key={value} type="button" className={`cloud-filter-chip ${cloudExpiryFilter === value ? 'active' : ''}`} onClick={() => setCloudExpiryFilter(cloudExpiryFilter === value ? null : value)} aria-pressed={cloudExpiryFilter === value}>{label}</button>
+                    ))}
+                  </div>
+                  <div className="cloud-tag-input">
+                    <input className="ds-input cloud-tag-input-field" value={tagDraft} onChange={(event) => setTagDraft(event.target.value)} placeholder="New tag" onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); void applyCloudTagDraft() } } } maxLength={32} />
+                    <button type="button" className="ds-button ds-button--secondary cloud-tag-apply" onClick={() => void applyCloudTagDraft()} disabled={!tagDraft.trim() || tagTargetItems.length === 0}>Apply tag</button>
+                  </div>
+                  <div className="cloud-save-search">
+                    <input className="ds-input cloud-tag-input-field" value={cloudSearchNameDraft} onChange={(event) => setCloudSearchNameDraft(event.target.value)} placeholder="Save search as…" maxLength={120} />
+                    <button type="button" className="ds-button ds-button--secondary" onClick={() => void saveCloudSearch()} disabled={!cloudSearchNameDraft.trim() || !session || !cloudKey}>Save</button>
+                  </div>
+                </div>
                 <button type="button" className="ds-button ds-button--secondary" onClick={selectAllVisible}>Select all visible</button>
               </div>
             </div>
@@ -1663,6 +3110,11 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
                 <span>{selectedIds.size} selected</span>
                 <button type="button" className="ds-button ds-button--secondary" onClick={selectAllVisible}>Select all visible</button>
                 <button type="button" className="ds-button ds-button--ghost" onClick={clearSelected}>Clear</button>
+                <input className="ds-input cloud-tag-input-field" value={cloudBulkTagDraft} onChange={(event) => setCloudBulkTagDraft(event.target.value)} placeholder="Tag" maxLength={32} />
+                <button type="button" className="ds-button ds-button--secondary" onClick={() => void cloudBulkTagAdd()} disabled={!cloudBulkTagDraft.trim()}>Add tag</button>
+                <button type="button" className="ds-button ds-button--secondary" onClick={() => void cloudBulkPin(true)}>Pin</button>
+                <button type="button" className="ds-button ds-button--secondary" onClick={() => void cloudBulkPin(false)}>Unpin</button>
+                <button type="button" className="ds-button ds-button--secondary" onClick={() => void cloudBulkFavorite(true)}>Favorite</button>
                 <button type="button" className="ds-button ds-button--secondary" onClick={() => void downloadSelected()}>Download selected</button>
                 <button type="button" className="ds-button ds-button--danger" onClick={() => void deleteSelected()}>Delete selected</button>
                 <small className="cloud-selection-hint">Bulk downloads run one file at a time. Your browser may block multiple downloads — allow them if prompted.</small>
@@ -1677,10 +3129,16 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
                   </label>
                   <button type="button" className="cloud-folder-open" onClick={() => setActiveFolderId(item.record.id)}>
                     <span className="cloud-row-icon cloud-folder-icon"><Folder size={18} /></span>
-                    <span className="cloud-row-copy"><strong>{item.metadata.name}</strong><small>Folder · {formatDate(item.metadata.modified)}</small></span>
+                    <span className="cloud-row-copy"><strong>{item.metadata.name}</strong>{(item.metadata.tags ?? []).map((tag) => <span key={tag} className="cloud-tag-chip" onClick={(event) => { event.stopPropagation(); void toggleCloudTag(item, tag) }} title={`Remove ${tag}`}>{tag}</span>)}<small>Folder · {formatDate(item.metadata.modified)}</small></span>
                     <span className="cloud-row-action">Open <ChevronRight size={14} /></span>
                   </button>
-                  <button type="button" className="cloud-icon-action danger" onClick={() => void deleteFolder(item)} disabled={busy} aria-label={`Delete folder ${item.metadata.name}`} title="Delete empty folder"><Trash2 size={17} /></button>
+                  <div className="cloud-row-actions">
+                    <button type="button" className="cloud-icon-action" onClick={() => beginCloudKeywords(item)} aria-label={`Edit search keywords for ${item.metadata.name}`} title="Add or edit search keywords"><Tag size={17} /></button>
+                    <button type="button" className="cloud-icon-action" onClick={() => void toggleCloudPin(item)} disabled={busy} aria-label={item.metadata.pinned === true ? `Unpin ${item.metadata.name}` : `Pin ${item.metadata.name}`} title={item.metadata.pinned === true ? 'Unpin' : 'Pin'}><Pin size={17} /></button>
+                    <button type="button" className="cloud-icon-action" onClick={() => toggleFavorite(item)} disabled={busy} aria-label={favoriteIds.has(item.record.id) ? `Remove ${item.metadata.name} from favorites` : `Add ${item.metadata.name} to favorites`} title={favoriteIds.has(item.record.id) ? 'Remove from favorites' : 'Add to favorites'}><Star size={17} /></button>
+                    <button type="button" className="cloud-icon-action" onClick={() => void downloadFolderZip(item)} disabled={busy} aria-label={`Download folder ${item.metadata.name} as ZIP`} title={`Download ${item.metadata.name} as ZIP`}><Archive size={17} /></button>
+                    <button type="button" className="cloud-icon-action danger" onClick={() => void deleteFolder(item)} disabled={busy} aria-label={`Delete folder ${item.metadata.name}`} title="Delete empty folder"><Trash2 size={17} /></button>
+                  </div>
                 </article>
               ))}
               {visibleFiles.map((item) => isFileMetadata(item.metadata) && (
@@ -1688,12 +3146,46 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
                   <label className="cloud-row-select">
                     <input type="checkbox" checked={selectedIds.has(item.record.id)} onChange={() => toggleSelected(item.record.id)} aria-label={`Select ${item.metadata.name}`} />
                   </label>
-                  <FileTypeIcon name={item.metadata.name} type={item.metadata.type} size={18} className="file-icon cloud-row-icon" />
+                  <span className="cloud-row-icon">
+                    {thumbnailUrls[item.record.id] ? (
+                      <img
+                        src={thumbnailUrls[item.record.id]}
+                        alt=""
+                        className="cloud-thumbnail"
+                        draggable={false}
+                      />
+                    ) : (
+                      <FileTypeIcon name={item.metadata.name} type={item.metadata.type} size={18} className="file-icon" />
+                    )}
+                  </span>
                   <span className="cloud-row-copy">
-                    <strong>{item.metadata.name}</strong>
+                    <strong>{item.metadata.name}</strong>{(item.metadata.tags ?? []).map((tag) => <span key={tag} className="cloud-tag-chip" onClick={(event) => { event.stopPropagation(); void toggleCloudTag(item, tag) }} title={`Remove ${tag}`}>{tag}</span>)}
+                    {item.metadata.expiryDate ? <span className="cloud-expiry-chip" style={{ marginLeft: '0.35rem', fontSize: '0.7rem', color: getExpiryStatus(item.metadata.expiryDate) === 'expired' ? '#f87171' : getExpiryStatus(item.metadata.expiryDate) === 'today' ? '#fbbf24' : '#60a5fa' }}>{getExpiryLabel(getExpiryStatus(item.metadata.expiryDate), daysUntilExpiry(item.metadata.expiryDate))}</span> : null}
                     <small>{item.record.status === 'deleting' ? 'Deletion pending · retry to finish' : `${formatBytes(item.metadata.bytes)} · ${formatDate(item.metadata.modified)}`}</small>
+                    <input type="date" className="ds-input cloud-expiry-date" aria-label={`Expiry date for ${item.metadata.name}`} value={item.metadata.expiryDate ?? ''} onChange={(event) => void updateCloudExpiry(item, event.target.value || null)} style={{ marginTop: '0.2rem', maxWidth: 150 }} />
+                    {item.metadata.expiryDate && (
+                      <span style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', marginTop: '0.2rem', flexWrap: 'wrap' }}>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', fontSize: '0.68rem', color: '#94a3b8' }}>
+                          <input type="checkbox" checked={item.metadata.reminderEnabled !== false} onChange={(event) => void updateCloudExpiry(item, item.metadata.expiryDate ?? null, event.target.checked, undefined)} />
+                          Remind
+                        </label>
+                        {[30, 15, 7, 1].map((day) => {
+                          const currentDays = Array.isArray(item.metadata.reminderDays) ? item.metadata.reminderDays : [30, 15, 7, 1]
+                          const active = currentDays.includes(day)
+                          return (
+                            <button key={day} type="button" className="cloud-tag-chip" aria-pressed={active} style={{ cursor: 'pointer', opacity: active ? 1 : 0.45 }} onClick={() => {
+                              const next = active ? currentDays.filter((entry) => entry !== day) : [...currentDays, day].sort((a, b) => b - a)
+                              void updateCloudExpiry(item, item.metadata.expiryDate ?? null, undefined, next)
+                            }}>{day}d</button>
+                          )
+                        })}
+                      </span>
+                    )}
                   </span>
                   <div className="cloud-row-actions">
+                    <button type="button" className="cloud-icon-action" onClick={() => beginCloudKeywords(item)} aria-label={`Edit search keywords for ${item.metadata.name}`} title="Add or edit search keywords"><Tag size={17} /></button>
+                    <button type="button" className="cloud-icon-action" onClick={() => void toggleCloudPin(item)} disabled={busy} aria-label={item.metadata.pinned === true ? `Unpin ${item.metadata.name}` : `Pin ${item.metadata.name}`} title={item.metadata.pinned === true ? 'Unpin' : 'Pin'}><Pin size={17} /></button>
+                    <button type="button" className="cloud-icon-action" onClick={() => void toggleFavorite(item)} disabled={busy} aria-label={favoriteIds.has(item.record.id) ? `Remove ${item.metadata.name} from favorites` : `Add ${item.metadata.name} to favorites`} title={favoriteIds.has(item.record.id) ? 'Remove from favorites' : 'Add to favorites'}><Star size={17} /></button>
                     <button type="button" className="cloud-icon-action" onClick={() => openCloudPreview(item)} disabled={busy} aria-label={`Preview ${item.metadata.name}`} title={`Preview ${item.metadata.name}`}><Eye size={17} /></button>
                     {item.record.status === 'complete' && <button type="button" className="cloud-icon-action" onClick={() => void downloadFile(item)} disabled={busy} aria-label={`Download ${item.metadata.name}`} title={`Download ${item.metadata.name}`}><Download size={17} /></button>}
                     <button type="button" className="cloud-icon-action danger" onClick={() => void deleteFile(item)} disabled={busy} aria-label={item.record.status === 'deleting' ? `Retry deletion of ${item.metadata.name}` : `Delete ${item.metadata.name}`} title={item.record.status === 'deleting' ? 'Retry pending deletion' : 'Delete file'}><Trash2 size={17} /></button>
@@ -1702,11 +3194,216 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
               ))}
               {visibleFolders.length === 0 && visibleFiles.length === 0 && <div className="cloud-empty">
                 <Cloud size={24} />
-                <strong>{searchQuery ? 'No matching files' : 'This folder is empty'}</strong>
-                <span>{searchQuery ? 'Try another search.' : 'Upload encrypted files or create a folder.'}</span>
+                <strong>This folder is empty</strong>
+                <span>Upload encrypted files or create a folder.</span>
               </div>}
             </section>
-            <p className="cloud-owner">{session.user.email} · {items.length} encrypted items</p>
+            <p className="cloud-owner">{items.length} encrypted items · Single-owner Vault</p>
+            </>}
+          </>}
+
+          {cloudSavedSearches.length > 0 && (
+            <section className="cloud-section cloud-saved-searches-section" aria-labelledby="cloud-saved-searches-heading">
+              <div className="cloud-heading cloud-page-heading">
+                <div>
+                  <p className="cloud-eyebrow">SAVED SEARCHES</p>
+                  <h2 id="cloud-saved-searches-heading">Saved searches</h2>
+                  <span>{cloudSavedSearches.length} saved</span>
+                </div>
+              </div>
+              <section className="cloud-list cloud-list-table" aria-label="Saved cloud searches">
+                {cloudSavedSearches.map((search) => {
+                  const editing = cloudEditingSearchId === search.itemId
+                  return (
+                    <article className="cloud-row" key={search.itemId}>
+                      <span className="cloud-row-icon"><Search size={18} /></span>
+                      <span className="cloud-row-copy">
+                        {editing ? (
+                          <input className="ds-input" value={cloudEditNameDraft} onChange={(event) => setCloudEditNameDraft(event.target.value)} maxLength={120} autoFocus />
+                        ) : (
+                          <strong onClick={() => void openCloudSearch(search)} style={{ cursor: 'pointer' }}>{search.name}</strong>
+                        )}
+                        {editing ? (
+                          <>
+                            <button type="button" className="cloud-icon-action" onClick={() => { setCloudEditingSearchId(null); setCloudEditNameDraft(search.name) }}>Cancel</button>
+                            <button type="button" className="cloud-icon-action" onClick={() => void renameCloudSearch(search.itemId, cloudEditNameDraft)}>Save</button>
+                          </>
+                        ) : (
+                          <>
+                            <button type="button" className="cloud-icon-action" onClick={() => setCloudEditingSearchId(search.itemId)}><Pencil size={16} /></button>
+                            <button type="button" className="cloud-icon-action danger" onClick={() => { setCloudEditingSearchId(null); void deleteCloudSearch(search.itemId) }}><Trash2 size={16} /></button>
+                          </>
+                        )}
+                        <br />
+                        <small>{search.query ? `query: "${search.query}"` : 'all items'} {search.filters?.tags?.length ? `· tags: ${search.filters?.tags?.join(', ')}` : ''}</small>
+                      </span>
+                    </article>
+                  )
+                })}
+              </section>
+            </section>
+          )}
+
+          {cloudSection === 'duplicates' && (
+            <section className="cloud-section" aria-labelledby="cloud-duplicates-title">
+              <div className="cloud-heading cloud-page-heading">
+                <div>
+                  <p className="cloud-eyebrow">DUPLICATES</p>
+                  <h1 id="cloud-duplicates-title">Duplicate detection</h1>
+                  <p>Files with identical content are grouped together. Filenames do not determine duplicates.</p>
+                </div>
+                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                  <button type="button" className="ds-button ds-button--primary" onClick={() => void scanForDuplicates()} disabled={busy || duplicateScanProgress !== null}>Scan for duplicates</button>
+                  {duplicateScanProgress && <button type="button" className="ds-button ds-button--ghost" onClick={cancelDuplicateScan}>Cancel</button>}
+                </div>
+              </div>
+              {duplicateScanProgress && (
+                <div className="cloud-progress" role="status">
+                  <span>Scanning: {duplicateScanProgress.done} of {duplicateScanProgress.total}</span>
+                  <progress value={duplicateScanProgress.done} max={duplicateScanProgress.total || 1} />
+                </div>
+              )}
+              {duplicateGroups.length === 0 && duplicateScanProgress === null && (
+                <div className="cloud-empty"><Cloud size={24} /><strong>No duplicate scan yet</strong><span>Run a scan to find identical files.</span></div>
+              )}
+              {duplicateGroups.map((group, index) => {
+                const bytes = isFileMetadata(group[0].metadata) ? group[0].metadata.bytes : 0
+                const recoverable = bytes * (group.length - 1)
+                return (
+                  <div key={index} className="cloud-duplicate-group" style={{ marginBottom: '1rem', border: '1px solid #374151', borderRadius: 8, padding: '0.75rem' }}>
+                    <strong style={{ fontSize: '0.85rem' }}>Group {index + 1}: {group.length} identical files · {formatBytes(bytes)} each · recoverable {formatBytes(recoverable)}</strong>
+                    <ul style={{ listStyle: 'none', padding: 0, margin: '0.5rem 0' }}>
+                      {group.map((item) => (
+                        <li key={item.record.id} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.25rem 0' }}>
+                          <input type="checkbox" aria-label={`Select ${item.metadata.name}`} onChange={(event) => {
+                            const checked = event.target.checked
+                            if (!checked) return
+                            // keep at least one copy unselected by default: select all but first
+                          }} />
+                          <span style={{ flex: 1, fontSize: '0.8rem' }}>{item.metadata.name}</span>
+                          <span style={{ fontSize: '0.7rem', color: '#9ca3af' }}>{formatDate(item.metadata.modified)}</span>
+                          <button type="button" className="ds-button ds-button--ghost" onClick={() => openCloudPreview(item)}>Preview</button>
+                          <button type="button" className="ds-button ds-button--ghost" onClick={() => { setCloudSection('files'); setActiveFolderId(item.metadata.parentId ?? null) }}>Open folder</button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )
+              })}
+              {duplicateGroups.length > 0 && (
+                <div style={{ marginTop: '1rem' }}>
+                  <button
+                    type="button"
+                    className="ds-button ds-button--danger"
+                    onClick={() => {
+                      const toRemove: DecryptedItem[] = []
+                      for (const group of duplicateGroups) {
+                        // Keep first copy, select the rest
+                        for (let i = 1; i < group.length; i += 1) toRemove.push(group[i])
+                      }
+                      if (toRemove.length === 0) return
+                      void removeDuplicateCopies(toRemove)
+                    }}
+                  >
+                    Move extra copies to trash (keep one per group)
+                  </button>
+                </div>
+              )}
+            </section>
+          )}
+
+          {(cloudSection === 'favorites' || cloudSection === 'trash') && <>
+            <div className="cloud-heading cloud-page-heading">
+              <div>
+                <p className="cloud-eyebrow">{cloudSection === 'trash' ? 'DELETED ITEMS' : 'QUICK ACCESS'}</p>
+                <h1>{cloudSection === 'trash' ? 'Trash' : 'Favorites'}</h1>
+                <p>
+                  {cloudSection === 'trash'
+                    ? 'Restore items or permanently remove them. Trash items are matched by name, keywords, and category only.'
+                    : 'Starred files and folders from anywhere in the Cloud Vault.'}
+                </p>
+              </div>
+            </div>
+
+            {cloudSearchActive ? cloudSearchPanel : (
+              <section className="cloud-list cloud-list-table" aria-label={cloudSection === 'trash' ? 'Trashed cloud items' : 'Favorite cloud items'}>
+                {(cloudSection === 'trash' ? trashItems : favoriteItems).map((item) => {
+                  const metadata = item.metadata
+                  const isFolder = isFolderMetadata(metadata)
+                  return (
+                    <article className="cloud-row" key={item.record.id}>
+                      <span className="cloud-row-icon">
+                        {isFolder
+                          ? <Folder size={18} />
+                          : <FileTypeIcon name={metadata.name} type={metadata.type} size={18} className="file-icon" />}
+                      </span>
+                      <span className="cloud-row-copy">
+                        <strong>{metadata.name}</strong>
+                        <small>
+                          {isFolder
+                            ? `Folder · ${metadata.parentId ? folderPathFor(metadata.parentId, cloudFoldersById).join(' / ') || 'Cloud files' : 'Cloud files'}`
+                            : `${formatBytes(metadata.bytes)} · ${formatDate(metadata.modified)}`}
+                        </small>
+                      </span>
+                      <div className="cloud-row-actions">
+                        <button
+                          type="button"
+                          className="cloud-icon-action"
+                          onClick={() => beginCloudKeywords(item)}
+                          aria-label={`Edit search keywords for ${metadata.name}`}
+                          title="Add or edit search keywords"
+                        ><Tag size={17} /></button>
+                        {cloudSection === 'trash' ? (
+                          <button
+                            type="button"
+                            className="cloud-icon-action"
+                            onClick={() => void restoreFromTrash(item)}
+                            disabled={busy}
+                            aria-label={`Restore ${metadata.name} from trash`}
+                            title="Restore from trash"
+                          ><RotateCcw size={17} /></button>
+                        ) : (
+                          <>
+                            {!isFolder && (
+                              <button
+                                type="button"
+                                className="cloud-icon-action"
+                                onClick={() => openCloudPreview(item)}
+                                aria-label={`Preview ${metadata.name}`}
+                                title={`Preview ${metadata.name}`}
+                              ><Eye size={17} /></button>
+                            )}
+                            <button
+                              type="button"
+                              className="cloud-icon-action"
+                              onClick={() => void toggleFavorite(item)}
+                              disabled={busy}
+                              aria-label={`Remove ${metadata.name} from favorites`}
+                              title="Remove from favorites"
+                            ><Star size={17} /></button>
+                            <button
+                              type="button"
+                              className="cloud-icon-action danger"
+                              onClick={() => void moveItemToTrash(item)}
+                              disabled={busy}
+                              aria-label={`Move ${metadata.name} to trash`}
+                              title="Move to trash"
+                            ><Trash2 size={17} /></button>
+                          </>
+                        )}
+                      </div>
+                    </article>
+                  )
+                })}
+                {(cloudSection === 'trash' ? trashItems.length === 0 : favoriteItems.length === 0) && (
+                  <div className="cloud-empty">
+                    {cloudSection === 'trash' ? <Trash2 size={24} /> : <Star size={24} />}
+                    <strong>{cloudSection === 'trash' ? 'Trash is empty' : 'No favorites yet'}</strong>
+                    <span>{cloudSection === 'trash' ? 'Deleted items will appear here so you can restore them.' : 'Star an item to find it quickly in this view.'}</span>
+                  </div>
+                )}
+              </section>
+            )}
           </>}
 
           {cloudSection === 'security' && <section className="cloud-section" aria-labelledby="cloud-security-title">
@@ -1721,8 +3418,8 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
               <section className="cloud-panel cloud-panel-session">
                 <div className="cloud-panel-heading"><div><h2>Active session</h2><p>Encryption keys stay in memory until you lock or sign out.</p></div><Shield size={19} /></div>
                 <div className="cloud-account-summary">
-                  <span className="cloud-avatar"><Cloud size={18} /></span>
-                  <div><strong>{session.user.email ?? 'Cloud account'}</strong><small>Unlocked on this device</small></div>
+                  <Avatar name="Private Cloud" objectUrl={cloudAvatarUrl} size={32} />
+                  <div><strong>Private Cloud</strong><small>Single-owner Vault</small></div>
                   <span className="ds-badge ds-badge--success">Unlocked</span>
                 </div>
                 <div className="cloud-panel-actions">
@@ -1844,6 +3541,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
 
       <nav className="cloud-mobile-nav" aria-label="Cloud navigation">
         {([
+          { id: 'dashboard' as const, label: 'Dashboard', icon: LayoutGrid },
           { id: 'files' as const, label: 'Files', icon: Folder },
           { id: 'favorites' as const, label: 'Favorites', icon: Star },
           { id: 'trash' as const, label: 'Trash', icon: Trash2 },
@@ -1857,6 +3555,42 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
         ))}
         <button type="button" onClick={onBack}><ArrowLeft size={18} /><span>Local</span></button>
       </nav>
+
+      {showCloudAvatarEditor && cloudAvatarFile && (
+        <AvatarEditor
+          file={cloudAvatarFile}
+          onSave={(blob) => saveCloudAvatarFromBlob(blob)}
+          onClose={() => { setShowCloudAvatarEditor(false); setCloudAvatarFile(null) }}
+        />
+      )}
+
+      {keywordTarget && (
+        <KeywordDialog
+          itemName={keywordTarget.metadata.name}
+          initialKeywords={normalizeCustomKeywords(keywordTarget.metadata.keywords)}
+          onSave={(keywords) => saveCloudKeywords(keywordTarget.record.id, keywords)}
+          onClose={() => setKeywordTargetId(null)}
+        />
+      )}
+
+{showTransferPanel && session && cloudKey && (
+        <TransferFromLocalPanel
+          open
+          onClose={() => setShowTransferPanel(false)}
+          ownerId={session.user.id}
+          cloudKey={cloudKey}
+          getAccessToken={() => session.access_token}
+          cloudItems={items.map((item) => ({
+            id: item.record.id,
+            itemKind: item.record.item_kind,
+            parentId: item.metadata.parentId ?? null,
+            metadata: item.metadata,
+          }))}
+          onTransferred={async () => {
+            if (session && cloudKey) applyDecryptedItems(await loadItems(session.access_token, session.user.id, cloudKey))
+          }}
+        />
+      )}
 
       {preview && (
         <Modal labelledBy="file-preview-title" onClose={closePreview} className="preview-dialog">
