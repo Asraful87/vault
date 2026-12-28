@@ -6,6 +6,7 @@
 .wow-orb3 { --o:rgba(255,111,181,.45); left:35%; bottom:-340px; animation-delay:-9s; }
 .wow-copy { flex:1 1 300px; min-width:0; }
 .wow-hello { margin:0; color:#72f2de; font-weight:600; }
+.wow-note { margin:4px 0 14px; color:#b7bddf; font-size:12px; line-height:1.45; max-width:34ch; overflow-wrap:anywhere; }
 .cloud-workspace .wow-title { margin:6px 0 10px; font-size:clamp(34px,5.2vw,60px); line-height:1; letter-spacing:-.05em; }
 .wow-sub { margin:0 0 18px; color:#c9cdf0; }
 .wow-legend { display:flex; flex-wrap:wrap; gap:8px; }

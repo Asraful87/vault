@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import {
   Archive,
   ArrowUpDown,
@@ -2193,11 +2193,11 @@ setActiveFolderId(null)
           {vaultInitialized ? ' Restoring replaces the vault currently stored in this browser.' : ''}
         </p>
         <label className="field-label" htmlFor="recovery-code">Recovery key</label>
-        <input id="recovery-code" className="dialog-input" value={restoreCode} onChange={(event) => setRestoreCode(event.target.value)} autoComplete="off" spellCheck={false} required />
+        <input id="recovery-code" className="dialog-input" value={restoreCode} onChange={(event) => setRestoreCode(event.target.value)} autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore spellCheck={false} required />
         <label className="field-label dialog-label" htmlFor="restore-password">New master password</label>
-        <input id="restore-password" className="dialog-input" type="password" value={restorePassword} onChange={(event) => setRestorePassword(event.target.value)} autoComplete="off" minLength={12} required />
+        <input id="restore-password" className="dialog-input" type="password" value={restorePassword} onChange={(event) => setRestorePassword(event.target.value)} autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore minLength={12} required />
         <label className="field-label dialog-label" htmlFor="restore-password-confirm">Confirm new password</label>
-        <input id="restore-password-confirm" className="dialog-input" type="password" value={restorePasswordConfirm} onChange={(event) => setRestorePasswordConfirm(event.target.value)} autoComplete="off" minLength={12} required />
+        <input id="restore-password-confirm" className="dialog-input" type="password" value={restorePasswordConfirm} onChange={(event) => setRestorePasswordConfirm(event.target.value)} autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore minLength={12} required />
         {vaultInitialized && <label className="confirm-replacement"><input type="checkbox" checked={confirmRestoreReplacement} onChange={(event) => setConfirmRestoreReplacement(event.target.checked)} /><span>I understand this will replace the current browser vault.</span></label>}
         {error && <p className="auth-error" role="alert">{error}</p>}
         <div className="dialog-actions">
@@ -2225,7 +2225,7 @@ setActiveFolderId(null)
             <form onSubmit={unlock}>
               <label className="field-label" htmlFor="vault-password">{vaultInitialized ? 'Master password' : 'Create a master password'}</label>
               <div className="password-wrap">
-                <input id="vault-password" type={passwordVisible ? 'text' : 'password'} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="off" autoFocus minLength={vaultInitialized ? undefined : 12} placeholder={vaultInitialized ? 'Enter your master password' : 'At least 12 characters'} required disabled={unlocking || vaultInitialized === null} />
+                <input id="vault-password" type={passwordVisible ? 'text' : 'password'} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore autoFocus minLength={vaultInitialized ? undefined : 12} placeholder={vaultInitialized ? 'Enter your master password' : 'At least 12 characters'} required disabled={unlocking || vaultInitialized === null} />
                 <button className="password-toggle" type="button" onClick={() => setPasswordVisible((visible) => !visible)} aria-label={passwordVisible ? 'Hide password' : 'Show password'} title={passwordVisible ? 'Hide password' : 'Show password'}>{passwordVisible ? <EyeOff size={17} /> : <Eye size={17} />}</button>
               </div>
               <p className="password-hint"><KeyRound size={14} /> Your browser may offer to save this password. Ashraful Vault never stores it.</p>
@@ -2235,7 +2235,7 @@ setActiveFolderId(null)
                   return <div aria-live="polite"><div className="strength" aria-hidden="true">{[1, 2, 3, 4].map((n) => <i key={n} className={n <= score ? 'on' : ''} />)}</div><span className="strength-label">Strength estimate: {['Weak', 'Weak', 'Fair', 'Good', 'Strong'][score]}</span></div>
                 })()}
                 <label className="field-label confirm-label" htmlFor="confirm-password">Confirm master password</label>
-                <input className="confirm-input" id="confirm-password" type={passwordVisible ? 'text' : 'password'} value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} autoComplete="off" placeholder="Enter it again" minLength={12} required disabled={unlocking} />
+                <input className="confirm-input" id="confirm-password" type={passwordVisible ? 'text' : 'password'} value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore placeholder="Enter it again" minLength={12} required disabled={unlocking} />
                 <p className="password-hint"><KeyRound size={14} /> Use at least 12 characters. Your password is not recoverable by us.</p>
               </>}
               <button className="primary-button" type="submit" disabled={unlocking || vaultInitialized === null}>
@@ -2737,12 +2737,12 @@ setActiveFolderId(null)
             <h2 id="change-password-title">Change master password</h2>
             <p className="dialog-copy">Your files and metadata will be re-encrypted with a new key. A failed change leaves the original vault intact; recovery backups remain independent.</p>
             <label className="field-label" htmlFor="current-master-password">Current master password</label>
-            <input id="current-master-password" className="dialog-input" type="password" autoComplete="off" value={currentMasterPassword} onChange={(event) => setCurrentMasterPassword(event.target.value)} required />
+            <input id="current-master-password" className="dialog-input" type="password" autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore value={currentMasterPassword} onChange={(event) => setCurrentMasterPassword(event.target.value)} required />
             <label className="field-label dialog-label" htmlFor="new-master-password">New master password</label>
-            <input id="new-master-password" className="dialog-input" type="password" autoComplete="off" minLength={12} value={newMasterPassword} onChange={(event) => setNewMasterPassword(event.target.value)} required />
+            <input id="new-master-password" className="dialog-input" type="password" autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore minLength={12} value={newMasterPassword} onChange={(event) => setNewMasterPassword(event.target.value)} required />
             <p className="password-hint"><KeyRound size={14} /> At least 12 characters.</p>
             <label className="field-label dialog-label" htmlFor="confirm-master-password">Confirm new password</label>
-            <input id="confirm-master-password" className="dialog-input" type="password" autoComplete="off" minLength={12} value={newMasterPasswordConfirm} onChange={(event) => setNewMasterPasswordConfirm(event.target.value)} required />
+            <input id="confirm-master-password" className="dialog-input" type="password" autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore minLength={12} value={newMasterPasswordConfirm} onChange={(event) => setNewMasterPasswordConfirm(event.target.value)} required />
             {error && <p className="auth-error" role="alert">{error}</p>}
             <div className="dialog-actions"><button type="button" className="button-secondary" onClick={() => setShowChangePassword(false)} disabled={changingPassword}>Cancel</button><button type="submit" className="button-primary" disabled={changingPassword}>{changingPassword ? 'Re-encryptingâ€¦' : 'Change password'}</button></div>
           </form>

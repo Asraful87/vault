@@ -90,6 +90,33 @@ test('local unlock and backup restore land on Overview', () => {
   assert.ok(restore.includes('setActiveFolderId(null)'))
 })
 
+test('dashboard greeting includes Ashraful and a deterministic daily consistency note', () => {
+  const wow = appSource('src/wow.ts')
+  const css = appSource('src/wow.css')
+  const cloud = appSource('src/components/CloudVault.tsx')
+  assert.ok(wow.includes("Good morning, Ashraful"))
+  assert.ok(wow.includes("Good afternoon, Ashraful"))
+  assert.ok(wow.includes("Good evening, Ashraful"))
+  for (const note of [
+    'Small steps, every day. That is enough.',
+    'Namaz first. Then the work.',
+    '25 minutes of focus beats a perfect plan.',
+    'Sleep early tonight. Tomorrow gets easier.',
+    'German a little, IELTS a little. Daily.',
+    'Phone down. One task, finish it.',
+    'Consistency over intensity.',
+    'You do not need motivation. Start small.',
+    'Protect your morning. Protect your mind.',
+    'Slow is fine. Stopping is not.',
+    'One page, one lesson, one workout.',
+    'Calm mind, clear next step.',
+    'Do the next right thing.',
+    'Your future self is watching today.',
+  ]) assert.ok(wow.includes(note))
+  assert.ok(wow.includes('Math.floor(Date.now() / 86400000)'))
+  assert.ok(css.includes('.wow-note'))
+  assert.ok(cloud.includes("import '../wow'"))
+})
 test('cloud unlock and lock reset to Dashboard', () => {
   const cloud = appSource('src/components/CloudVault.tsx')
   const clearStart = cloud.indexOf('const clearUnlockedState')

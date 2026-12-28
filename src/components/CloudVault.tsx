@@ -3095,11 +3095,11 @@ authStorage.clear()
             )}
             {passwordResetSession && <>
               <label htmlFor="reset-password-confirm">Confirm new account password</label>
-              <input id="reset-password-confirm" type="password" autoComplete="off" value={resetPasswordConfirm} onChange={(event) => setResetPasswordConfirm(event.target.value)} required minLength={12} />
+              <input id="reset-password-confirm" type="password" autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore value={resetPasswordConfirm} onChange={(event) => setResetPasswordConfirm(event.target.value)} required minLength={12} />
             </>}
             {recoveryMode && <>
               <label htmlFor="recovery-credential">Cloud recovery credential</label>
-              <textarea id="recovery-credential" value={recoveryCredential} onChange={(event) => setRecoveryCredential(event.target.value)} rows={3} required autoComplete="off" />
+              <textarea id="recovery-credential" value={recoveryCredential} onChange={(event) => setRecoveryCredential(event.target.value)} rows={3} required autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore />
             </>}
             <button className="cloud-primary" type="submit" disabled={busy || (!session && !ownerEmail)}>
               <LockKeyhole size={16} />{busy ? 'Working…' : passwordResetSession ? 'Set new account password' : session ? recoveryMode ? 'Recover encryption key' : 'Unlock cloud vault' : 'Sign in'}
@@ -3716,11 +3716,11 @@ authStorage.clear()
                 <div className="cloud-panel-heading"><div><h2>Change password</h2><p>Both authentication and the VMK wrapper change. The VMK and file ciphertext remain unchanged.</p></div><KeyRound size={19} /></div>
                 <form className="cloud-password-form cloud-form" onSubmit={(event) => void changePassword(event)}>
                   <label htmlFor="current-cloud-password">Current password</label>
-                  <input id="current-cloud-password" className="ds-input" type="password" autoComplete="off" value={password} onChange={(event) => setPassword(event.target.value)} required />
+                  <input id="current-cloud-password" className="ds-input" type="password" autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore value={password} onChange={(event) => setPassword(event.target.value)} required />
                   <label htmlFor="new-cloud-password">New password</label>
-                  <input id="new-cloud-password" className="ds-input" type="password" autoComplete="off" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} minLength={12} required />
+                  <input id="new-cloud-password" className="ds-input" type="password" autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore value={newPassword} onChange={(event) => setNewPassword(event.target.value)} minLength={12} required />
                   <label htmlFor="confirm-cloud-password">Confirm new password</label>
-                  <input id="confirm-cloud-password" className="ds-input" type="password" autoComplete="off" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} minLength={12} required />
+                  <input id="confirm-cloud-password" className="ds-input" type="password" autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} minLength={12} required />
                   <button className="ds-button ds-button--primary" type="submit" disabled={busy}>Change password</button>
                 </form>
               </section>
@@ -3773,7 +3773,7 @@ authStorage.clear()
               <p>Backup files contain encrypted item data and an encrypted manifest. Keep each backup recovery credential separate from its backup file.</p>
               {!backupRecoveryCode && <form className="cloud-form" onSubmit={(event) => void exportCloudBackup(event)}>
                 <label htmlFor="backup-auth-password">Account password to authorize export</label>
-                <input id="backup-auth-password" className="ds-input" type="password" autoComplete="off" value={backupPassword} onChange={(event) => setBackupPassword(event.target.value)} minLength={1} required />
+                <input id="backup-auth-password" className="ds-input" type="password" autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore value={backupPassword} onChange={(event) => setBackupPassword(event.target.value)} minLength={1} required />
                 <button className="ds-button ds-button--primary" type="submit" disabled={busy}><Archive size={16} />Export encrypted backup</button>
               </form>}
               {backupRecoveryCode && <div className="cloud-recovery-box">
@@ -3795,7 +3795,7 @@ authStorage.clear()
                 <label htmlFor="cloud-backup-code">Backup recovery credential</label>
                 <textarea id="cloud-backup-code" className="ds-textarea" value={backupRestoreCode} onChange={(event) => setBackupRestoreCode(event.target.value)} rows={3} required />
                 <label htmlFor="restore-auth-password">Current account password</label>
-                <input id="restore-auth-password" className="ds-input" type="password" autoComplete="off" value={backupPassword} onChange={(event) => setBackupPassword(event.target.value)} required />
+                <input id="restore-auth-password" className="ds-input" type="password" autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore value={backupPassword} onChange={(event) => setBackupPassword(event.target.value)} required />
                 <button className="ds-button ds-button--primary" type="submit" disabled={busy || !backupFile}>Restore to empty cloud vault</button>
               </form>
             </section>

@@ -2,6 +2,22 @@
 import './wow.css'
 
 const COLORS = ['#2ee6c9', '#7c6cff', '#ff6fb5', '#ffc466', '#58b8ff', '#9be870', '#c3c8e8']
+const CONSISTENCY_NOTES = [
+  'Small steps, every day. That is enough.',
+  'Namaz first. Then the work.',
+  '25 minutes of focus beats a perfect plan.',
+  'Sleep early tonight. Tomorrow gets easier.',
+  'German a little, IELTS a little. Daily.',
+  'Phone down. One task, finish it.',
+  'Consistency over intensity.',
+  'You do not need motivation. Start small.',
+  'Protect your morning. Protect your mind.',
+  'Slow is fine. Stopping is not.',
+  'One page, one lesson, one workout.',
+  'Calm mind, clear next step.',
+  'Do the next right thing.',
+  'Your future self is watching today.',
+]
 const UNIT: Record<string, number> = { B: 1, KiB: 1024, MiB: 1024 ** 2, GiB: 1024 ** 3, KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3 }
 const SVG = 'http://www.w3.org/2000/svg'
 const still = window.matchMedia('(prefers-reduced-motion: reduce)')
@@ -36,7 +52,8 @@ function build(stats: [string, string][], parts: { name: string; detail: string;
   const hour = new Date().getHours()
   const used = stats.find(([, label]) => /storage/i.test(label))?.[0] ?? '0 B'
   const files = stats.find(([, label]) => /^files$/i.test(label))?.[0] ?? '0'
-  copy.append(el('p', 'wow-hello', hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'), el('h1', 'wow-title', 'Your vault is alive.'), el('p', 'wow-sub', `${files} file(s), encrypted on this device before they leave it.`))
+  const note = CONSISTENCY_NOTES[Math.floor(Date.now() / 86400000) % CONSISTENCY_NOTES.length]
+  copy.append(el('p', 'wow-hello', hour < 12 ? 'Good morning, Ashraful' : hour < 18 ? 'Good afternoon, Ashraful' : 'Good evening, Ashraful'), el('p', 'wow-note', note), el('h1', 'wow-title', 'Your vault is alive.'), el('p', 'wow-sub', `${files} file(s), encrypted on this device before they leave it.`))
   const legend = el('div', 'wow-legend')
   copy.append(legend)
 
