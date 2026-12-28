@@ -96,9 +96,18 @@ test('non-main branch Preview builds require complete development-only configura
     VITE_SUPABASE_PUBLISHABLE_KEY: 'development-publishable-key',
     VITE_DEVELOPMENT_SUPABASE_URL: 'https://development.supabase.co',
     VITE_DEVELOPMENT_SUPABASE_PUBLISHABLE_KEY: 'development-publishable-key',
+    VITE_OWNER_EMAIL: 'owner@example.test',
   }
 
   assert.doesNotThrow(() => validateCloudflarePreviewBuildEnvironment(env, wranglerConfig))
+  assert.throws(
+    () => validateCloudflarePreviewBuildEnvironment({ ...env, VITE_OWNER_EMAIL: undefined }, wranglerConfig),
+    /missing Preview environment values: VITE_OWNER_EMAIL/,
+  )
+  assert.throws(
+    () => validateCloudflarePreviewBuildEnvironment({ ...env, VITE_OWNER_EMAIL: '   ' }, wranglerConfig),
+    /missing Preview environment values: VITE_OWNER_EMAIL/,
+  )
   assert.throws(
     () => validateCloudflarePreviewBuildEnvironment({}, wranglerConfig),
     /missing Preview environment values/,
@@ -166,10 +175,19 @@ test('main branch Production builds require explicit environment configuration a
     VITE_DEVELOPMENT_SUPABASE_URL: 'https://development.supabase.co',
     VITE_SUPABASE_PUBLISHABLE_KEY: 'production-publishable-key',
     VITE_DEVELOPMENT_SUPABASE_PUBLISHABLE_KEY: 'development-publishable-key',
+    VITE_OWNER_EMAIL: 'owner@example.test',
   }
 
   assert.doesNotThrow(() => validateProductionBuildEnvironment(env, productionConfig))
   assert.doesNotThrow(() => validateProductionBuildEnvironment(env, wranglerConfig))
+  assert.throws(
+    () => validateProductionBuildEnvironment({ ...env, VITE_OWNER_EMAIL: undefined }, productionConfig),
+    /missing environment values: VITE_OWNER_EMAIL/,
+  )
+  assert.throws(
+    () => validateProductionBuildEnvironment({ ...env, VITE_OWNER_EMAIL: '   ' }, productionConfig),
+    /missing environment values: VITE_OWNER_EMAIL/,
+  )
   assert.throws(
     () => validateProductionBuildEnvironment({ ...env, VITE_DEVELOPMENT_SUPABASE_PUBLISHABLE_KEY: undefined }, productionConfig),
     /missing environment values: VITE_DEVELOPMENT_SUPABASE_PUBLISHABLE_KEY/,

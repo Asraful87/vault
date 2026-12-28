@@ -143,22 +143,15 @@ test('avatar object URLs are created and revoked explicitly', async () => {
 test('avatar storage never writes plaintext to localStorage or sessionStorage', async () => {
   const { key } = await setupVault()
   const storageKeys: string[] = []
-  const originalStorage = {
-    setItem: Storage.prototype.setItem,
-    getItem: Storage.prototype.getItem,
-    removeItem: Storage.prototype.removeItem,
-  }
-  Storage.prototype.setItem = function setItem(this: Storage, key: string) {
-    storageKeys.push(key)
-    originalStorage.setItem.call(this, key)
-  }
-  Storage.prototype.getItem = function getItem(this: Storage, key: string) {
-    storageKeys.push(key)
-    return originalStorage.getItem.call(this, key)
-  }
-  Storage.prototype.removeItem = function removeItem(this: Storage, key: string) {
-    storageKeys.push(key)
-    originalStorage.removeItem.call(this, key)
+  // Node has no Web Storage before v25, so install recording stand-ins for both stores.
+  const names = ['localStorage', 'sessionStorage'] as const
+  const originals = names.map((name) => Object.getOwnPropertyDescriptor(globalThis, name))
+  const record = (entry: string) => { storageKeys.push(entry) }
+  for (const name of names) {
+    Object.defineProperty(globalThis, name, {
+      configurable: true,
+      value: { setItem: record, getItem: (entry: string) => { record(entry); return null }, removeItem: record },
+    })
   }
 
   try {
@@ -167,9 +160,11 @@ test('avatar storage never writes plaintext to localStorage or sessionStorage', 
     await saveLocalAvatar(key, png2, 'image/png')
     await removeLocalAvatar()
   } finally {
-    Storage.prototype.setItem = originalStorage.setItem
-    Storage.prototype.getItem = originalStorage.getItem
-    Storage.prototype.removeItem = originalStorage.removeItem
+    names.forEach((name, i) => {
+      const original = originals[i]
+      if (original) Object.defineProperty(globalThis, name, original)
+      else Reflect.deleteProperty(globalThis, name)
+    })
   }
 
   assert.deepStrictEqual(storageKeys, [])

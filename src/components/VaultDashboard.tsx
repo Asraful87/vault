@@ -24,6 +24,8 @@ interface Props {
   onSearch?: () => void
   onOpenFavorites?: () => void
   busy?: boolean
+  thumbnails?: Record<string, string>
+  thumbnailBadges?: Record<string, string>
 }
 
 const CATEGORY_ICONS: Record<FileCategory, string> = {
@@ -46,6 +48,8 @@ export function VaultDashboard({
   onSearch,
   onOpenFavorites,
   busy,
+  thumbnails,
+  thumbnailBadges,
 }: Props) {
   const summary = useMemo(() => summarize(items), [items])
   const recent = useMemo(() => recentFiles(items, 8), [items])
@@ -113,15 +117,19 @@ export function VaultDashboard({
                 <p className="vault-dashboard-muted">No recent files.</p>
               ) : (
                 <ul className="vault-dashboard-list">
-                  {recent.map((item) => (
-                    <li key={item.id}>
-                      <button type="button" className="vault-dashboard-list-item" onClick={() => onPreview ? onPreview(item.id) : onOpenFile?.(item.id)}>
-                        <FileText size={16} />
-                        <span className="vault-dashboard-list-name">{item.name}</span>
-                        <small>{formatBytes(item.bytes ?? 0)}</small>
-                      </button>
-                    </li>
-                  ))}
+                  {recent.map((item) => {
+                    const thumb = thumbnails?.[item.id]
+                    const badge = thumbnailBadges?.[item.id]
+                    return (
+                      <li key={item.id}>
+                        <button type="button" className="vault-dashboard-list-item" onClick={() => onPreview ? onPreview(item.id) : onOpenFile?.(item.id)}>
+                          {thumb ? <img src={thumb} alt="" className="vault-dashboard-thumb" draggable={false} /> : badge ? <span className="vault-dashboard-thumb-badge">{badge}</span> : <FileText size={16} />}
+                          <span className="vault-dashboard-list-name">{item.name}</span>
+                          <small>{formatBytes(item.bytes ?? 0)}</small>
+                        </button>
+                      </li>
+                    )
+                  })}
                 </ul>
               )}
             </section>

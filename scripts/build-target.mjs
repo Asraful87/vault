@@ -52,7 +52,8 @@ if (target !== 'production') {
     if (target === 'preview') validateCloudflarePreviewBuildEnvironment(environment, wranglerConfig)
   } else {
     const required = ['VITE_SUPABASE_URL', 'VITE_SUPABASE_PUBLISHABLE_KEY']
-    const missing = required.filter((key) => !environment[key]?.trim())
+    if (target === 'preview') required.push('VITE_OWNER_EMAIL')
+    const missing = required.filter((key) => !selectedValues[key]?.trim())
     if (missing.length) throw new Error(`${target} build blocked: missing ${missing.join(', ')} in ${envFile}.`)
     if (target === 'preview') {
       const developmentRuntimeFile = join(root, '.dev.vars')
@@ -77,7 +78,7 @@ if (target !== 'production') {
   }
   assertProductionEnvironmentSeparation(selectedValues, development)
   const productionBucket = assertProductionR2Bucket(wranglerConfig)
-  validateProductionBuildEnvironment(environment, wranglerConfig)
+  validateProductionBuildEnvironment(isCloudflareBuild ? environment : selectedValues, wranglerConfig)
   if (!isCloudflareBuild) {
     assertCloudResourceExists('r2', ['bucket', 'list'], productionBucket)
     assertProductionSecretsExist()

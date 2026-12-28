@@ -1,0 +1,158 @@
+/* Cloud Vault theme: deep-sea ink + teal. Loaded after CloudVault.css.
+   Scoped with :has(.cloud-shell) so Local Vault keeps its own look (portals included). */
+:root:has(.cloud-shell) {
+  --ds-color-canvas:#06111b; --ds-color-bg:#08151f; --ds-color-sidebar:#071520;
+  --ds-color-surface:#0c1d2a; --ds-color-surface-raised:#112635; --ds-color-surface-overlay:#153042; --ds-color-surface-hover:#173447;
+  --ds-color-border-soft:rgba(160,210,230,.08); --ds-color-border:rgba(160,210,230,.13); --ds-color-border-strong:rgba(160,210,230,.24);
+  --ds-color-text:#e8f3f6; --ds-color-text-muted:#9bb3c0; --ds-color-text-subtle:#718b9a; --ds-color-text-on-accent:#03181a;
+  --ds-color-accent:#3fd0c0; --ds-color-accent-hover:#66ddd0; --ds-color-accent-pressed:#2fb3a5;
+  --ds-color-accent-soft:rgba(63,208,192,.12); --ds-color-accent-soft-strong:rgba(63,208,192,.22); --ds-color-accent-border:rgba(63,208,192,.4);
+  --ds-color-border-focus:#66ddd0; --ds-shadow-accent:none;
+}
+.cloud-shell { background:var(--ds-color-canvas); letter-spacing:-.006em; }
+.cloud-shell :is(h1,h2,h3) { letter-spacing:-.025em; text-wrap:balance; }
+.cloud-shell .cloud-eyebrow { text-transform:none; letter-spacing:0; color:var(--ds-color-text-muted); }
+.cloud-shell .cloud-primary { background:var(--ds-color-accent); color:var(--ds-color-text-on-accent); box-shadow:none; }
+.cloud-shell .cloud-primary:hover:not(:disabled) { background:var(--ds-color-accent-hover); }
+:root:has(.cloud-shell) .ds-button--primary { color:var(--ds-color-text-on-accent); }
+.cloud-shell :is(button,a):focus-visible { outline:2px solid var(--ds-color-border-focus); outline-offset:2px; }
+
+/* Sign-in / unlock: a vault door ring behind the card */
+.cloud-shell:not(.cloud-workspace) { background:repeating-radial-gradient(circle at 50% 50%, transparent 0 79px, rgba(63,208,192,.07) 79px 80px), var(--ds-color-canvas); }
+.cloud-shell .cloud-card { background:var(--ds-color-surface); border:1px solid var(--ds-color-border); border-radius:20px; box-shadow:var(--ds-shadow-lg); animation:cv-rise .35s cubic-bezier(.2,.8,.2,1) both; }
+
+/* Navigation: a teal bolt marks the active section */
+.cloud-shell .cloud-sidebar { background:var(--ds-color-sidebar); }
+.cloud-shell .cloud-nav-item { position:relative; border-radius:8px; transition:background-color .15s,color .15s; }
+.cloud-shell .cloud-nav-item.active { border-color:transparent; color:var(--ds-color-text); }
+.cloud-shell .cloud-nav-item.active::before { content:""; position:absolute; left:0; top:25%; bottom:25%; width:3px; border-radius:3px; background:var(--ds-color-accent); animation:cv-bolt .25s ease-out; }
+.cloud-shell .cloud-stat { border-radius:12px; box-shadow:none; }
+.cloud-shell .cloud-stat > strong { font-variant-numeric:tabular-nums; letter-spacing:-.03em; }
+
+/* Explorer */
+.cloud-shell .cloud-list-table { border-radius:12px; overflow:clip; }
+.cloud-shell .cloud-row:hover { background:var(--ds-color-surface-raised); }
+.cloud-shell .cloud-row:has(.cloud-row-select:checked, input:checked) { background:var(--ds-color-accent-soft); box-shadow:inset 3px 0 var(--ds-color-accent); }
+.cloud-shell .cloud-grid .cloud-row { border-radius:12px; box-shadow:none; animation:cv-rise .25s ease-out both; }
+.cloud-shell .cloud-grid .cloud-row:hover { border-color:var(--ds-color-accent-border); transform:translateY(-2px); }
+/* Folders read as folders: a tab on the top edge */
+.cloud-shell .cloud-grid .cloud-folder-row { position:relative; margin-top:8px; border-top-left-radius:0; }
+.cloud-shell .cloud-grid .cloud-folder-row::before { content:""; position:absolute; left:-1px; bottom:100%; width:42%; height:8px; border-radius:8px 8px 0 0; background:var(--ds-color-surface-overlay); }
+.cloud-shell .cloud-thumbnail { border-radius:8px; }
+.cloud-shell .cloud-selection-bar { background:var(--ds-color-surface-overlay); border:1px solid var(--ds-color-accent-border); border-radius:12px; animation:cv-rise .2s ease-out; }
+.cloud-shell .cloud-empty { border:1px dashed var(--ds-color-border-strong); border-radius:12px; }
+
+/* Feedback */
+.cloud-shell :is(.cloud-notice,.cloud-error,.cloud-progress) { border-radius:10px; animation:cv-rise .22s ease-out; }
+.cloud-shell .cloud-progress progress { accent-color:var(--ds-color-accent); }
+.cloud-shell .cloud-progress progress::-webkit-progress-value { background:var(--ds-color-accent); transition:width .2s; }
+.cloud-shell .cloud-progress progress::-moz-progress-bar { background:var(--ds-color-accent); }
+:root:has(.cloud-shell) .modal-backdrop { background:rgba(2,9,15,.72); animation:cv-fade .18s ease-out; }
+:root:has(.cloud-shell) .modal-backdrop > * { animation:cv-rise .24s cubic-bezier(.2,.8,.2,1); }
+
+@media (max-width:720px) {
+  .cloud-shell .cloud-mobile-nav .cloud-nav-item.active::before { left:30%; right:30%; top:0; bottom:auto; width:auto; height:3px; }
+  .cloud-shell :is(input,select,textarea) { font-size:16px; }
+}
+/* "backwards/both" would pin transform and block the hover lift */
+.cloud-shell .cloud-grid .cloud-row { animation-fill-mode:backwards; }
+@keyframes cv-rise { from { opacity:0; transform:translateY(8px); } }
+@keyframes cv-fade { from { opacity:0; } }
+@keyframes cv-bolt { from { transform:scaleY(0); } }
+@media (prefers-reduced-motion:reduce) {
+  .cloud-shell *, .cloud-shell *::before, .modal-backdrop, .modal-backdrop * { animation:none !important; transition:none !important; }
+  .cloud-shell .cloud-grid .cloud-row:hover { transform:none; }
+}
+
+/* Replace leftover indigo on links and the logo mark */
+.cloud-shell .cloud-text-button { color:var(--ds-color-accent); }
+.cloud-shell .cloud-text-button:hover:not(:disabled) { color:var(--ds-color-accent-hover); }
+.cloud-shell .cloud-mark { background:var(--ds-color-accent-soft); color:var(--ds-color-accent-hover); }
+
+/* Second pass: one accent everywhere */
+:root:has(.cloud-shell) { --cv-tint:#66ddd0; --cv-tint-rgb:63,208,192; }
+.cloud-shell .cloud-eyebrow { color:var(--ds-color-accent); font-weight:600; }
+.cloud-shell :is(.cloud-stat,.cloud-sidebar) svg { color:var(--ds-color-accent); }
+.cloud-shell [class*="avatar"]:not(img) { background:var(--ds-color-accent); color:var(--ds-color-text-on-accent); }
+.cloud-shell [class*="categor"] button span:first-child, .cloud-shell [class*="category-icon"] { filter:grayscale(1) sepia(1) hue-rotate(125deg) saturate(2); }
+.cloud-shell :is([class*="action"] button) { border-radius:10px; font-size:13px; transition:border-color .15s,transform .15s; }
+.cloud-shell :is([class*="action"] button):hover:not(:disabled) { border-color:var(--ds-color-accent-border); transform:translateY(-1px); }
+.cloud-shell [class*="action"] button:first-child:has(.lucide-upload) { background:var(--ds-color-accent); color:var(--ds-color-text-on-accent); }
+.cloud-shell [class*="action"] button:first-child svg.lucide-upload { color:inherit; }
+
+/* Menus, dialogs, settings, preview */
+:root:has(.cloud-shell) :is([role="dialog"],[role="menu"]) { background-color:var(--ds-color-surface-raised); border-color:var(--ds-color-border-strong); border-radius:14px; }
+:root:has(.cloud-shell) [role="menu"] { animation:cv-rise .16s ease-out; }
+:root:has(.cloud-shell) [role="menuitem"]:hover { background:var(--ds-color-accent-soft); }
+.cloud-shell :is(input,select,textarea):focus { border-color:var(--ds-color-accent); }
+.cloud-shell input:is([type="checkbox"],[type="radio"],[type="range"]) { accent-color:var(--ds-color-accent); }
+.cloud-shell .cloud-empty { padding:40px 20px; gap:8px; }
+.cloud-shell .cloud-empty > svg { color:var(--ds-color-accent); }
+.cloud-shell .cloud-selection-bar { position:sticky; bottom:calc(12px + env(safe-area-inset-bottom,0px)); z-index:5; box-shadow:var(--ds-shadow-lg); }
+
+/* Loading skeleton */
+.cv-skeleton { display:grid; gap:8px; grid-column:1/-1; padding:8px; }
+.cv-skeleton i { height:44px; border-radius:8px; background:linear-gradient(100deg,var(--ds-color-surface) 30%,var(--ds-color-surface-hover) 50%,var(--ds-color-surface) 70%) 0/200% 100%; animation:cv-shimmer 1.2s linear infinite; }
+@keyframes cv-shimmer { to { background-position:-200% 0; } }
+
+/* Drop target */
+body.cv-drag:has(.cloud-shell)::after { content:"Drop files to encrypt and upload"; position:fixed; inset:12px; z-index:100; display:grid; place-items:center; border:2px dashed #3fd0c0; border-radius:18px; background:rgba(6,17,27,.86); color:#e8f3f6; font-weight:600; pointer-events:none; }
+
+@media (max-width:480px) {
+  .cloud-shell [class*="action"]:has(> button) { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  :root:has(.cloud-shell) [role="dialog"] { max-width:calc(100vw - 24px); max-height:85dvh; overflow-y:auto; }
+}
+@media (prefers-reduced-motion:reduce) { .cv-skeleton i, [role="menu"] { animation:none !important; } }
+
+.cloud-shell .cloud-stat-icon { background:var(--ds-color-accent-soft); color:var(--ds-color-accent); }
+.cloud-shell .cloud-stat-icon svg { color:var(--ds-color-accent); }
+@media (max-width:720px) {
+  .cloud-shell :has(> .cloud-stat) { grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+  .cloud-shell .cloud-stat { flex-direction:column; align-items:flex-start; gap:6px; padding:12px; }
+  .cloud-shell .cloud-stat-icon { display:none; }
+  .cloud-shell .cloud-stat strong { font-size:18px; }
+  .cloud-shell .cloud-mobile-nav button.active { color:var(--ds-color-accent); box-shadow:inset 0 3px var(--ds-color-accent); }
+}
+@media (max-width:720px) {
+  .cloud-shell .cloud-heading { flex-direction:column; align-items:stretch; min-width:0; }
+  .cloud-shell .cloud-heading > * { min-width:0; max-width:100%; }
+  .cloud-shell .cloud-heading .cloud-actions { display:flex; flex-wrap:wrap; gap:8px; width:100%; }
+  .cloud-shell .cloud-heading .cloud-actions > * { flex:1 1 140px; min-width:0; }
+}
+/* Pre-existing 390px overflow on Files: let grid tracks and children shrink */
+@media (max-width:720px) {
+  .cloud-workspace, .cloud-workspace > *, .cloud-workspace .cloud-container { min-width:0; max-width:100vw; }
+  .cloud-shell.cloud-workspace { grid-template-columns:minmax(0,1fr); }
+  .cloud-workspace :has(> .cloud-heading) { grid-template-columns:minmax(0,1fr); min-width:0; }
+  .cloud-workspace :has(> .cloud-heading) > * { min-width:0; max-width:100%; }
+}
+@media (max-width:720px) {
+  .cloud-workspace :has(> .cloud-filter-chips) { flex-wrap:wrap; min-width:0; }
+  .cloud-workspace .cloud-filter-chips { flex:1 1 100%; flex-wrap:wrap; min-width:0; }
+}
+@media (hover:hover) {
+  .cloud-shell .cloud-row input[type="checkbox"]:not(:checked):not(:focus-visible) { opacity:0; }
+  .cloud-shell .cloud-row:hover input[type="checkbox"] { opacity:1; }
+}
+/* Filter row: sort and view on one line, filters on their own */
+.cloud-workspace :has(> .cloud-filter-chips) { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
+.cloud-workspace .cloud-filter-chips { order:10; flex:1 1 100%; display:flex; flex-wrap:wrap; align-items:center; gap:6px; min-width:0; }
+@media (max-width:720px) { .cloud-shell .cloud-selection-bar { position:static; box-shadow:none; } }
+/* Hide the whole checkbox chip until needed, so it no longer covers the icon */
+@media (hover:hover) {
+  .cloud-shell .cloud-row .cloud-row-select:not(:has(input:checked, input:focus-visible)) { opacity:0; }
+  .cloud-shell .cloud-row:hover .cloud-row-select.cloud-row-select { opacity:1; }
+  .cloud-shell .cloud-row:hover .cloud-row-select input { opacity:1; }
+}
+/* Phones: one scrollable nav row, two-up compact grid cards */
+@media (max-width:720px) {
+  .cloud-shell .cloud-mobile-nav { display:flex; overflow-x:auto; left:0; right:0; min-width:0; max-width:100vw; }
+  .cloud-shell .cloud-mobile-nav button { flex:1 0 64px; }
+  .cloud-shell .cloud-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+  .cloud-shell .cloud-grid .cloud-row { min-width:0; padding:10px; gap:6px; }
+  .cloud-shell .cloud-grid .cloud-row > * { min-width:0; max-width:100%; }
+  .cloud-shell .cloud-grid .cloud-row :has(> button ~ button) { display:flex; flex-wrap:wrap; gap:2px; }
+  .cloud-shell .cloud-grid .cloud-row > button { min-height:36px; }
+  .cloud-shell .cloud-grid input[type="date"] { width:100%; }
+  .cloud-shell .cloud-grid .cloud-empty, .cloud-shell .cloud-grid > .cv-skeleton { grid-column:1/-1; }
+}

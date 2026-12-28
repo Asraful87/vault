@@ -155,6 +155,7 @@ export function validateCloudflarePreviewBuildEnvironment(
     'VITE_SUPABASE_PUBLISHABLE_KEY',
     'VITE_DEVELOPMENT_SUPABASE_URL',
     'VITE_DEVELOPMENT_SUPABASE_PUBLISHABLE_KEY',
+    'VITE_OWNER_EMAIL',
   ]
   const missing = required.filter((name) => !environment[name]?.trim())
   if (missing.length) {
@@ -234,6 +235,7 @@ export function validateProductionBuildEnvironment(
     'VITE_DEVELOPMENT_SUPABASE_URL',
     'VITE_SUPABASE_PUBLISHABLE_KEY',
     'VITE_DEVELOPMENT_SUPABASE_PUBLISHABLE_KEY',
+    'VITE_OWNER_EMAIL',
   ]
   const missing = required.filter((name) => !environment[name]?.trim())
   if (missing.length) {

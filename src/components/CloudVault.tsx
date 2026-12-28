@@ -28,7 +28,7 @@ import {
   Trash2,
   Upload,
   X,
-} from 'lucide-react'
+  CalendarClock } from 'lucide-react'
 import { cloudBinary, CLOUD_UNAUTHORIZED_EVENT, CLOUD_LOCK_EVENT, cloudJson, createCloudConfig, fetchCloudConfig, indexCloudItemParent, listCloudFavorites, listCloudItems, listCloudTrashItems, listUnindexedCloudItems, recoverCloudConfig, renameCloudItem, restoreCloudItem, toggleCloudFavorite, trashCloudItem, type CloudApiItem } from '../lib/cloudApi'
 import { createCloudSavedSearch, deleteCloudSavedSearch, isSavedSearchMetadata, loadCloudSavedSearches, type CloudSavedSearch, updateCloudSavedSearch } from '../lib/cloudSavedSearches'
 import { requestOwnerPasswordReset, reduceAuthEvent, signInWithOwner, type AuthSessionState, type CloudAuthClient } from '../lib/cloudAuth'
@@ -117,11 +117,22 @@ import { folderPathFor, indexFoldersById } from '../lib/search/paths'
 import type { SearchEntity } from '../lib/search/types'
 import { createCloudPreviewReader } from '../lib/previewSources'
 import type { PreviewReader } from '../lib/previewReader'
+import { shouldNavigateToFilesForSearch } from '../lib/cloudSearchNavigation'
+import { VIDEO_THUMBNAIL_BYTES, createVideoPoster, thumbnailBadge } from '../lib/thumbnail'
 import { VaultDashboard } from './VaultDashboard'
 import '../dashboard.css'
 import '../CloudVault.css'
-
-const THUMBNAIL_BYTES = 200 * 1024
+import '../cloudTheme.css'
+import '../publicSession'
+import '../premium.css'
+import '../aurora.css'
+import '../simplify'
+import '../wow'
+import { VersionCenter } from './VersionCenter'
+import { archivedAt, seriesOf, splitVersions, type VersionFields } from '../lib/versions'
+import { buildDuplicateGroups, type DuplicateEntry } from '../lib/duplicateScan'
+import { DuplicateCenter, type DupFile } from './DuplicateCenter'
+import { ExpiryCenter } from './ExpiryCenter'
 
 interface DecryptedItem {
   record: CloudApiItem
@@ -261,13 +272,15 @@ function cloudFolderArchiveItems(
   return [...mapped.values()]
 }
 
+const DEMO = import.meta.env.DEV && new URLSearchParams(window.location.search).has('demo')
+
 export function CloudVault({ onBack }: { onBack: () => void }) {
   const [client] = useState<SupabaseClient | null>(() => {
     const url = import.meta.env.VITE_SUPABASE_URL
     const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY
     return url && key
       ? createClient(url, key, {
-        auth: { autoRefreshToken: true, detectSessionInUrl: true, persistSession: true },
+        auth: { autoRefreshToken: true, detectSessionInUrl: true, persistSession: false },
       })
       : null
   })
@@ -284,7 +297,9 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
   const [cloudKey, setCloudKey] = useState<CryptoKey | null>(null)
   const [config, setConfig] = useState<CloudKeyConfig | null>(null)
   const [items, setItems] = useState<DecryptedItem[]>([])
-  const [avatarItems, setAvatarItems] = useState<DecryptedItem[]>([])
+  const autoUnlockRef = useRef(false)
+  const wasUnlockedRef = useRef(false)
+  const failuresRef = useRef(0)
   const [cloudAvatarUrl, setCloudAvatarUrl] = useState<string | null>(null)
   const [cloudAvatarLoading, setCloudAvatarLoading] = useState(false)
   const [cloudAvatarFile, setCloudAvatarFile] = useState<File | null>(null)
@@ -294,13 +309,19 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
   const cloudAvatarIdRef = useRef<string | null>(null)
   const cloudAvatarStoreRef = useRef<CloudAvatarStore | null>(null)
   const cloudAvatarInputRef = useRef<HTMLInputElement>(null)
-  const [cloudSection, setCloudSection] = useState<'dashboard' | 'files' | 'security' | 'backup' | 'import' | 'favorites' | 'trash' | 'duplicates'>('dashboard')
+  const cloudUploadInputRef = useRef<HTMLInputElement>(null)
+  const [cloudSection, setCloudSection] = useState<'dashboard' | 'files' | 'security' | 'backup' | 'import' | 'favorites' | 'trash' | 'duplicates' | 'expiry' | 'versions'>('dashboard')
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null)
   const [folderName, setFolderName] = useState('')
   const [showFolderForm, setShowFolderForm] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [viewMode, setViewMode] = useState<'list' | 'grid'>('list')
-  const [sortBy, setSortBy] = useState<'modified' | 'name' | 'size'>('modified')
+  const [sortBy, setSortBy] = useState<'modified' | 'name' | 'size'>(() => {
+    try {
+      const saved = localStorage.getItem('cloud-sort')
+      return saved === 'name' || saved === 'size' ? saved : 'modified'
+    } catch { return 'modified' }
+  })
   const [cloudPinFilter, setCloudPinFilter] = useState<boolean | null>(null)
   const [cloudTagFilter, setCloudTagFilter] = useState<Set<string>>(new Set())
   const [cloudExpiryFilter, setCloudExpiryFilter] = useState<string | null>(null)
@@ -338,12 +359,15 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
   const [duplicateScanProgress, setDuplicateScanProgress] = useState<{ done: number; total: number } | null>(null)
   const [duplicateScanAbort, setDuplicateScanAbort] = useState<AbortController | null>(null)
   const [duplicateGroups, setDuplicateGroups] = useState<DecryptedItem[][]>([])
+  const [duplicatePossibleGroups, setDuplicatePossibleGroups] = useState<DecryptedItem[][]>([])
 
+  const [versions, setVersions] = useState<DecryptedItem[]>([])
   function applyDecryptedItems(source: DecryptedItem[]): void {
     const nonSaved = source.filter((item) => !isSavedSearchMetadata(item.metadata))
     const split = splitAvatarItems(nonSaved)
-    setItems(split.user)
-    setAvatarItems(split.avatars)
+    const history = splitVersions(split.user)
+    setItems(history.current)
+    setVersions(history.previous)
     const mapped: { id: string; metadata: CloudMetadata }[] = nonSaved.map((item) => ({
       id: item.record.id,
       metadata: item.metadata,
@@ -357,6 +381,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
   const cloudSessionEpochRef = useRef(0)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const [thumbnailUrls, setThumbnailUrls] = useState<Record<string, string>>({})
+  const [thumbnailBadges, setThumbnailBadges] = useState<Record<string, string>>({})
   const thumbnailUrlRef = useRef<Record<string, string>>({})
   const loadedThumbnailIds = useRef<Set<string>>(new Set())
   const thumbnailAbortControllers = useRef<Map<string, AbortController>>(new Map())
@@ -376,6 +401,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
       try { URL.revokeObjectURL(url) } catch { /* already revoked */ }
     })
     setThumbnailUrls({})
+    setThumbnailBadges({})
     thumbnailUrlRef.current = {}
     loadedThumbnailIds.current.clear()
     thumbnailAbortControllers.current.forEach((controller) => controller.abort())
@@ -390,7 +416,13 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
     thumbnailAbortControllers.current.set(id, controller)
     try {
       const classification = classifyPreview(item.metadata.name, item.metadata.type)
-      if (classification.kind !== 'image') return
+      const badge = thumbnailBadge(item.metadata.name, item.metadata.type, item.metadata.bytes)
+      if (badge) {
+        if (controller.signal.aborted) return
+        setThumbnailBadges((current) => current[id] ? current : { ...current, [id]: badge })
+        loadedThumbnailIds.current.add(id)
+        return
+      }
       const request = createCloudPreviewRequest({
         token: session.access_token,
         ownerId: session.user.id,
@@ -398,11 +430,21 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
         record: item.record,
         metadata: item.metadata,
       })
-      const prefix = await request.reader.readPrefix(THUMBNAIL_BYTES, controller.signal)
+      const limit = classification.kind === 'video'
+        ? VIDEO_THUMBNAIL_BYTES
+        : classification.limitBytes ?? item.metadata.bytes
+      const blob = await request.reader.readBlob(limit, item.metadata.type, undefined, controller.signal)
       if (controller.signal.aborted) return
-      const url = URL.createObjectURL(new Blob([new Uint8Array(prefix.bytes)], { type: item.metadata.type }))
+      let url: string
+      if (classification.kind === 'image') {
+        url = URL.createObjectURL(blob)
+      } else if (classification.kind === 'video') {
+        url = await createVideoPoster(blob)
+      } else {
+        return
+      }
       if (controller.signal.aborted) {
-        try { URL.revokeObjectURL(url) } catch { /* ignore */ }
+        if (url.startsWith('blob:')) URL.revokeObjectURL(url)
         return
       }
       setThumbnailUrls((current) => ({ ...current, [id]: url }))
@@ -414,6 +456,15 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
       thumbnailAbortControllers.current.delete(id)
     }
   }, [session, cloudKey])
+
+  function fileThumb(item: DecryptedItem) {
+    const url = thumbnailUrls[item.record.id]
+    if (url) return <img src={url} alt="" className="cloud-thumbnail" draggable={false} />
+    const badge = thumbnailBadges[item.record.id]
+    if (badge) return <span className="cloud-thumbnail-badge" title={`${badge} thumbnail`}>{badge}</span>
+    if (!isFileMetadata(item.metadata)) return null
+    return <FileTypeIcon name={item.metadata.name} type={item.metadata.type} size={18} className="file-icon" />
+  }
 
   const clearUnlockedState = useCallback(() => {
     if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(CLOUD_LOCK_EVENT))
@@ -483,8 +534,64 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
     authStateRef.current = { session, passwordResetSession }
   }, [session, passwordResetSession])
 
+  // Dev-only demo (npm run dev, then ?demo): sample items, no login. Compiled out of builds.
   useEffect(() => {
-    if (!client) return
+    if (!DEMO) return
+    const now = new Date().toISOString()
+    const inDays = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10)
+    const sample = ['Contracts', 'Photos', 'Invoices', 'passport-scan.jpg', 'proposal.pdf', 'notes.txt', 'proposal (copy).pdf', 'notes.txt'].map((name, i) => {
+      const kind = i < 3 ? 'folder' as const : 'file' as const
+      return {
+        record: { id: `demo-${i}`, item_kind: kind, status: 'complete' as const, parent_id: null, parent_indexed: true, encrypted_metadata: '', metadata_iv: '', chunk_count: 0, chunk_size: 0, data_length: 0, created_at: now, updated_at: now },
+        metadata: kind === 'folder'
+          ? { kind, name, modified: now }
+          : { kind, name, modified: now, expiryDate: inDays([-12, 6, 24][i - 3] ?? 90), chunkSize: 0, chunkIvs: [], wrappedDek: '', dekIv: '', bytes: i === 6 ? 960_000 : 240_000 * i, type: name.endsWith('.pdf') ? 'application/pdf' : name.endsWith('.jpg') ? 'image/jpeg' : 'text/plain' },
+      }
+    })
+    void crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']).then((key) => {
+      setSession({ access_token: 'demo', user: { id: 'demo', email: 'demo@localhost' } } as Session)
+      setItems(sample)
+      setVersions([3, 20].map((ago, i) => ({ ...sample[4], record: { ...sample[4].record, id: `demo-v${i}` }, metadata: { ...sample[4].metadata, versionSeries: 'demo-4', versionArchivedAt: new Date(Date.now() - ago * 86_400_000).toISOString() } as never }) as typeof sample[number]))
+      setCloudKey(key)
+      setSessionLoading(false)
+    })
+  }, [])
+
+  // Drag files from the desktop onto the unlocked vault to upload them.
+  useEffect(() => {
+    if (!session || !cloudKey) return
+    const body = document.body
+    const accepts = (event: DragEvent) => !!event.dataTransfer?.types.includes('Files') && !!document.querySelector('[data-cv-upload]:not(:disabled)') && !document.querySelector('.modal-backdrop')
+    const over = (event: DragEvent) => {
+      if (!accepts(event)) return
+      event.preventDefault()
+      body.classList.add('cv-drag')
+    }
+    const leave = (event: DragEvent) => {
+      if (!event.relatedTarget) body.classList.remove('cv-drag')
+    }
+    const drop = (event: DragEvent) => {
+      body.classList.remove('cv-drag')
+      if (!accepts(event)) return
+      event.preventDefault()
+      const input = document.querySelector<HTMLInputElement>('[data-cv-upload]')
+      if (!input || !event.dataTransfer?.files.length) return
+      input.files = event.dataTransfer.files
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+    window.addEventListener('dragover', over)
+    window.addEventListener('dragleave', leave)
+    window.addEventListener('drop', drop)
+    return () => {
+      body.classList.remove('cv-drag')
+      window.removeEventListener('dragover', over)
+      window.removeEventListener('dragleave', leave)
+      window.removeEventListener('drop', drop)
+    }
+  }, [session, cloudKey])
+
+  useEffect(() => {
+    if (!client || DEMO) return
     let active = true
     void client.auth.getSession().then(({ data, error: sessionError }) => {
       if (!active) return
@@ -514,7 +621,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
   useEffect(() => {
     if (!client) return
     const onUnauthorized = () => {
-      if (!session) return
+      if (!session || DEMO) return
       clearUnlockedState()
       setPasswordResetSession(false)
       setSession(null)
@@ -605,6 +712,24 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
     }
   }, [cloudKey, autoLockSettings, lockCloudVault])
 
+  // One password: unlock straight after sign-in.
+  useEffect(() => {
+    if (!session || cloudKey || busy || !autoUnlockRef.current) return
+    autoUnlockRef.current = false
+    void unlock({ preventDefault() {} } as FormEvent).finally(() => setPassword(''))
+  })
+
+  // Any lock (button, idle, hidden tab) also ends the session in this browser.
+  useEffect(() => {
+    if (cloudKey) { wasUnlockedRef.current = true; return }
+    if (!wasUnlockedRef.current) return
+    wasUnlockedRef.current = false
+    autoUnlockRef.current = false
+    setPassword('')
+    setSession(null)
+    void client?.auth.signOut({ scope: 'local' })
+  }, [cloudKey, client])
+
   async function updateAutoLockSettings(next: CloudAutoLockSettings) {
     setAutoLockSettings(next)
     try {
@@ -663,10 +788,14 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
       if (!result.ok) {
         setError(result.error)
         setPassword('')
+        // Slows guessing from this tab only. The real limit is Supabase Auth's rate limit.
+        failuresRef.current += 1
+        await new Promise((resolve) => window.setTimeout(resolve, Math.min(30_000, 500 * 2 ** failuresRef.current)))
         return
       }
+      failuresRef.current = 0
+      autoUnlockRef.current = true
       setSession(result.session)
-      setPassword('')
       setShowPassword(false)
     } catch {
       setError('Incorrect password or unable to sign in.')
@@ -874,6 +1003,10 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
     if (!session || !moveTarget) return
     try {
       await indexCloudItemParent(session.access_token, moveTarget.record.id, moveDestination)
+      const siblings = items.filter((other) => other.record.id !== moveTarget.record.id && seriesOf(other) === seriesOf(moveTarget) && archivedAt(other))
+      for (const old of siblings) {
+        await indexCloudItemParent(session.access_token, old.record.id, moveDestination)
+      }
       setMoveTarget(null)
       setMoveDestination(null)
       await refresh()
@@ -947,6 +1080,13 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
     } catch (cause) {
       setError(errorMessage(cause, 'Could not update expiry date'))
     }
+  }
+
+  function saveExpiry(id: string, date: string | null) {
+    const item = items.find((entry) => entry.record.id === id)
+    if (!item) return
+    if (DEMO) setItems((current) => current.map((entry) => entry.record.id === id ? { ...entry, metadata: { ...entry.metadata, expiryDate: date } } : entry))
+    else void updateCloudExpiry(item, date)
   }
 
   async function applyCloudTagDraft() {
@@ -1559,8 +1699,12 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
 
   async function requestFileDelete(item: DecryptedItem): Promise<void> {
     if (!session || !cloudKey || !isFileMetadata(item.metadata)) return
+    const siblings = items.filter((other) => other.record.id !== item.record.id && seriesOf(other) === seriesOf(item) && archivedAt(other))
+    for (const old of siblings) {
+      try { await cloudJson<void>(`items/${old.record.id}`, session.access_token, { method: 'DELETE' }) } catch { /* best effort */ }
+    }
     await cloudJson<void>(`items/${item.record.id}`, session.access_token, { method: 'DELETE' })
-    setItems((current) => current.filter((entry) => entry.record.id !== item.record.id))
+    setItems((current) => current.filter((entry) => entry.record.id !== item.record.id && !siblings.some((s) => s.record.id === entry.record.id)))
   }
 
   async function deleteFile(item: DecryptedItem) {
@@ -1578,7 +1722,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
     } catch (cause) {
       const deletionError = errorMessage(cause, 'Could not delete the cloud file')
       try {
-        setItems(await loadItems(session.access_token, session.user.id, key))
+        applyDecryptedItems(await loadItems(session.access_token, session.user.id, key))
         setError(deletionError)
       } catch (refreshCause) {
         setError(`${deletionError}. Could not refresh the pending deletion state: ${errorMessage(refreshCause, 'refresh failed')}`)
@@ -1643,12 +1787,90 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
     }
     setSelectedIds(new Set())
     if (failed.length > 0) {
-      setError(`Downloaded ${succeeded} of ${downloadable.length} selected file(s). Failed: ${failed.join(', ')}${skipNotes.length > 0 ? `. Skipped: ${skipNotes.join('; ')}` : ''}`)
+      setError(`Downloaded ${succeeded} of ${downloadable.length} selected file(s). Failed:\n• ${failed.join('\n• ')}\n${skipNotes.length > 0 ? `. Skipped: ${skipNotes.join('; ')}` : ''}`)
     } else if (skipNotes.length > 0) {
       setNotice(`Downloaded ${succeeded} of ${downloadable.length} selected file(s). Skipped: ${skipNotes.join('; ')}.`)
     } else {
       setNotice(`Downloaded ${succeeded} of ${downloadable.length} selected file(s).`)
     }
+  }
+
+  function toDupFile(item: DecryptedItem): DupFile {
+    const file = isFileMetadata(item.metadata) ? item.metadata : null
+    return { id: item.record.id, name: item.metadata.name, bytes: file?.bytes ?? 0, modified: item.metadata.modified, hash: file?.contentFingerprint }
+  }
+
+  // Version history: each version is an ordinary encrypted item, linked through its encrypted metadata.
+  async function writeVersionFields(item: DecryptedItem, change: VersionFields) {
+    if (!session || !cloudKey) throw new Error('Unlock the cloud vault first')
+    const metadata = { ...item.metadata, ...change } as CloudMetadata
+    const encrypted = await encryptCloudMetadata(cloudKey, session.user.id, item.record.id, metadata)
+    await renameCloudItem(session.access_token, item.record.id, encrypted.encrypted_metadata, encrypted.metadata_iv)
+  }
+
+  async function runVersionAction(label: string, action: () => Promise<void>) {
+    setBusy(true)
+    setError('')
+    try {
+      await action()
+    } catch (cause) {
+      setError(errorMessage(cause, label))
+    } finally {
+      if (!DEMO && session && cloudKey) {
+        try { applyDecryptedItems(await loadItems(session.access_token, session.user.id, cloudKey)) } catch { /* keep the current list */ }
+      }
+      setBusy(false)
+    }
+  }
+
+  function uploadVersion(current: DecryptedItem, file: File) {
+    void runVersionAction('Could not add the new version', async () => {
+      if (DEMO) throw new Error('Uploading needs a real unlock')
+      if (!session || !cloudKey) return
+      const id = crypto.randomUUID()
+      await uploadCloudFile(file, current.record.parent_id ?? undefined, id)
+      const added = (await loadItems(session.access_token, session.user.id, cloudKey)).find((item) => item.record.id === id)
+      if (!added || added.record.status !== 'complete') throw new Error('Upload did not finish. The current version is unchanged.')
+      // Link the new file first, so a failure leaves both files visible.
+      await writeVersionFields(added, { versionSeries: seriesOf(current) })
+      // Inherit expiry date, tags, favorite and pin from the file it replaces.
+      const inherited: CloudMetadata = {
+        ...added.metadata,
+        expiryDate: current.metadata.expiryDate,
+        tags: current.metadata.tags,
+        pinned: current.metadata.pinned,
+      }
+      const inheritedEncrypted = await encryptCloudMetadata(cloudKey, session.user.id, added.record.id, inherited)
+      await renameCloudItem(session.access_token, added.record.id, inheritedEncrypted.encrypted_metadata, inheritedEncrypted.metadata_iv)
+      if (favoriteIds.has(current.record.id)) await toggleCloudFavorite(session.access_token, added.record.id)
+      await writeVersionFields(current, { versionSeries: seriesOf(current), versionArchivedAt: new Date().toISOString() })
+    })
+  }
+
+  function restoreVersion(current: DecryptedItem, version: DecryptedItem) {
+    void runVersionAction('Could not restore that version', async () => {
+      const stamp = new Date().toISOString()
+      if (DEMO) {
+        const mark = (item: DecryptedItem, value: string | null) => ({ ...item, metadata: { ...item.metadata, versionSeries: seriesOf(current), versionArchivedAt: value } as never }) as DecryptedItem
+        setItems((list) => list.map((item) => item.record.id === current.record.id ? mark(version, null) : item))
+        setVersions((list) => list.map((item) => item.record.id === version.record.id ? mark(current, stamp) : item))
+        return
+      }
+      // Unhide the old version before archiving the current one: neither can be lost.
+      await writeVersionFields(version, { versionArchivedAt: null })
+      await writeVersionFields(current, { versionSeries: seriesOf(current), versionArchivedAt: stamp })
+    })
+  }
+
+  function deleteVersions(targets: DecryptedItem[]) {
+    void runVersionAction('Could not delete the old version', async () => {
+      for (const target of targets) {
+        // Only archived versions of a series that still has a current file.
+        if (!archivedAt(target) || !items.some((item) => seriesOf(item) === seriesOf(target))) continue
+        if (!DEMO) await requestFileDelete(target)
+        setVersions((list) => list.filter((item) => item.record.id !== target.record.id))
+      }
+    })
   }
 
   async function deleteSelected() {
@@ -1692,7 +1914,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
       }
       setSelectedIds(new Set())
       if (failed.length > 0) {
-        setError(`Deleted ${deleted.length} of ${targets.length} selected item(s). Failed: ${failed.join(', ')}${skipNotes.length > 0 ? `. Skipped: ${skipNotes.join('; ')}` : ''}`)
+        setError(`Deleted ${deleted.length} of ${targets.length} selected item(s). Failed:\n• ${failed.join('\n• ')}\n${skipNotes.length > 0 ? `. Skipped: ${skipNotes.join('; ')}` : ''}`)
       } else if (skipNotes.length > 0) {
         setNotice(`Deleted ${deleted.length} selected item(s). Skipped: ${skipNotes.join('; ')}.`)
       } else {
@@ -2203,9 +2425,9 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
   useEffect(() => {
     let active = true
     const loadVisible = async () => {
-      const imageFiles = visibleFiles.filter((item) => isFileMetadata(item.metadata) && classifyPreview(item.metadata.name, item.metadata.type).kind === 'image')
+      const fileItems = visibleFiles.filter((item) => isFileMetadata(item.metadata))
       let running = 0
-      for (const item of imageFiles) {
+      for (const item of fileItems) {
         if (!active) break
         while (running >= 3) {
           await new Promise((resolve) => setTimeout(resolve, 50))
@@ -2304,9 +2526,9 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
     setDuplicateGroups([])
     setError('')
     try {
-      const candidates = items.filter((item) => isFileMetadata(item.metadata) && item.record.status === 'complete' && !isSavedSearchMetadata(item.metadata))
+      const candidates = items.filter((item) => isFileMetadata(item.metadata) && (item.record.status === 'complete' || item.record.status === 'deleting') && !isSavedSearchMetadata(item.metadata))
       setDuplicateScanProgress({ done: 0, total: candidates.length })
-      const fingerprintMap = new Map<string, DecryptedItem[]>()
+      const fingerprintById = new Map<string, string | null>()
       for (let index = 0; index < candidates.length; index += 1) {
         if (controller.signal.aborted) throw new Error('Duplicate scan cancelled')
         const item = candidates[index]
@@ -2317,25 +2539,47 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
         } catch {
           fingerprint = null
         }
-        if (fingerprint) {
-          const key = `${item.metadata.bytes}|${fingerprint}`
-          const group = fingerprintMap.get(key) ?? []
-          group.push(item)
-          fingerprintMap.set(key, group)
-        }
+        fingerprintById.set(item.record.id, fingerprint)
         if (!controller.signal.aborted) {
           setDuplicateScanProgress({ done: index + 1, total: candidates.length })
         }
       }
       if (controller.signal.aborted) throw new Error('Duplicate scan cancelled')
-      const groups = [...fingerprintMap.values()].filter((group) => group.length > 1)
-      groups.sort((left, right) => {
+      const entries: DuplicateEntry[] = candidates.flatMap((item) => {
+        const metadata = item.metadata
+        if (!isFileMetadata(metadata)) return []
+        return [{
+          id: item.record.id,
+          name: metadata.name,
+          bytes: metadata.bytes,
+          fingerprint: fingerprintById.get(item.record.id) ?? null,
+          status: item.record.status,
+        }]
+      })
+      const { exact, possible } = buildDuplicateGroups(entries)
+      const resolveGroup = (group: DuplicateEntry[]) => group
+        .map((entry) => items.find((item) => item.record.id === entry.id))
+        .filter((item): item is DecryptedItem => Boolean(item))
+      const exactGroups = exact.map(resolveGroup)
+      const possibleGroups = possible.map(resolveGroup)
+      const sizeCompare = (left: DecryptedItem[], right: DecryptedItem[]) => {
         const lb = isFileMetadata(left[0].metadata) ? left[0].metadata.bytes : 0
         const rb = isFileMetadata(right[0].metadata) ? right[0].metadata.bytes : 0
         return rb - lb
-      })
-      setDuplicateGroups(groups)
-      setNotice(groups.length > 0 ? `Found ${groups.length} duplicate group(s).` : 'No duplicates found.')
+      }
+      exactGroups.sort(sizeCompare)
+      possibleGroups.sort(sizeCompare)
+      setDuplicateGroups(exactGroups)
+      setDuplicatePossibleGroups(possibleGroups)
+      if (exactGroups.length === 0 && possibleGroups.length === 0) {
+        setNotice('No duplicates found.')
+      } else if (exactGroups.length === 0) {
+        setNotice(`Found ${possibleGroups.length} possible duplicate group(s) with unverified content.`)
+      } else if (possibleGroups.length === 0) {
+        setNotice(`Found ${exactGroups.length} duplicate group(s).`)
+      } else {
+        setNotice(`Found ${exactGroups.length} exact and ${possibleGroups.length} possible duplicate group(s).`)
+      }
     } catch (cause) {
       if (controller.signal.aborted) {
         setNotice('Duplicate scan cancelled.')
@@ -2352,38 +2596,12 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
     duplicateScanAbort?.abort()
   }
 
-  async function removeDuplicateCopies(selected: DecryptedItem[]) {
-    if (!session || !cloudKey || selected.length === 0) return
-    const totalSize = selected.reduce((sum, item) => sum + (isFileMetadata(item.metadata) ? item.metadata.bytes : 0), 0)
-    const names = selected.map((item) => item.metadata.name).join('\n')
-    if (!window.confirm(`Move ${selected.length} duplicate copy/copies to trash? This will free about ${formatBytes(totalSize)}.\n\n${names}`)) return
-    setBusy(true)
-    setError('')
-    const deleted: string[] = []
-    const failed: string[] = []
-    try {
-      for (const item of selected) {
-        try {
-          await trashCloudItem(session.access_token, item.record.id)
-          deleted.push(item.metadata.name)
-        } catch (cause) {
-          failed.push(`${item.metadata.name} (${errorMessage(cause, 'Could not move to trash')})`)
-        }
-      }
-      await refresh()
-      if (failed.length > 0) {
-        setError(`Moved ${deleted.length} of ${selected.length} to trash. Failed: ${failed.join(', ')}`)
-      } else {
-        setNotice(`Moved ${deleted.length} duplicate copy/copies to trash.`)
-      }
-    } finally {
-      setBusy(false)
-    }
-  }
-
   const cloudAvatarStore: CloudAvatarStore | null = (() => {
     if (!session || !cloudKey) return null
-    const findPointer = () => avatarItems.find(isAvatarPointerItem)
+    const findPointer = async () => {
+      const items = await loadItems(session.access_token, session.user.id, cloudKey)
+      return items.find(isAvatarPointerItem)
+    }
     const applyLoaded = async () => {
       const loaded = await loadItems(session.access_token, session.user.id, cloudKey)
       applyDecryptedItems(loaded)
@@ -2414,7 +2632,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
         return avatars.length === 1 ? avatars[0].record.id : null
       },
       async ensurePointer() {
-        if (findPointer()) return
+        if (await findPointer()) return
         const file = new File(['{}'], 'avatar-pointer.json', { type: 'application/json' })
         await uploadCloudFile(file, undefined, crypto.randomUUID(), undefined, 'avatar-pointer')
         await applyLoaded()
@@ -2434,17 +2652,19 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
         await renameCloudItem(session.access_token, pointer.record.id, encrypted.encrypted_metadata, encrypted.metadata_iv)
       },
       async deletePointer() {
-        const pointer = findPointer()
+        const pointer = await findPointer()
         if (pointer) await requestFileDelete(pointer)
       },
       async listAvatarIds() {
-        return avatarItems
+        const items = await loadItems(session.access_token, session.user.id, cloudKey)
+        return items
           .filter(isAvatarFile)
           .filter((item) => item.metadata.avatarRole === 'avatar')
           .map((item) => item.record.id)
       },
       async deleteItem(id) {
-        const item = avatarItems.find((entry) => entry.record.id === id)
+        const items = await loadItems(session.access_token, session.user.id, cloudKey)
+        const item = items.find((entry) => entry.record.id === id)
         if (!item) return
         await requestFileDelete(item)
       },
@@ -2584,7 +2804,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
   ), [items, trashItems])
 
   const cloudSearchSection = cloudSection === 'files' || cloudSection === 'favorites' || cloudSection === 'trash'
-  const cloudSearchEligible = Boolean(client && session && cloudKey) && cloudSearchSection
+  const cloudSearchEligible = Boolean(client && session && cloudKey)
   const cloudSearchActive = cloudSearchEligible && searchQuery.trim().length > 0
   const cloudSearchScopeLabel = cloudSection === 'favorites'
     ? 'Favorites'
@@ -2693,6 +2913,14 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
     searchInputRef.current?.focus()
   }
 
+  function updateCloudSearch(value: string) {
+    if (shouldNavigateToFilesForSearch(value, cloudSection)) {
+      setCloudSection('files')
+      setActiveFolderId(null)
+    }
+    setSearchQuery(value)
+  }
+
   const cloudSearchPanel = cloudSearchActive ? (
     <SearchResultsPanel
       headingId="cloud-smart-search-heading"
@@ -2740,7 +2968,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
           <h1 id="cloud-auth-title">{session ? 'Unlock cloud vault' : 'Sign in to cloud vault'}</h1>
           <p>{session ? 'Unlock the encryption key on this device. Your cloud password is not sent to the vault API.' : 'Private single-owner account. Public registration is not available here.'}</p>
           {error && <div className="cloud-error" role="alert">{error}</div>}
-          {notice && <div className="cloud-notice" role="status">{notice}</div>}
+          {notice && <div className="cloud-notice" role="status" style={{ whiteSpace: 'pre-line' }}>{notice}</div>}
           {cloudDueReminders.length > 0 && (
             <div className="cloud-notice" role="region" aria-label="Document expiry reminders" style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
               <strong style={{ fontSize: '0.8rem' }}>Expiry reminders (session-only)</strong>
@@ -2762,7 +2990,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
                 <input
                   id="cloud-password"
                   type={showPassword ? 'text' : 'password'}
-                  autoComplete={passwordResetSession || recoveryMode ? 'new-password' : 'current-password'}
+                  autoComplete={passwordResetSession || recoveryMode ? 'new-password' : 'off'} data-lpignore="true" data-1p-ignore
                   value={password}
                   onChange={(event) => {
                     setPassword(event.target.value)
@@ -2810,6 +3038,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
   return (
     <main className="cloud-shell cloud-workspace">
       <input ref={cloudAvatarInputRef} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(event) => void handleCloudAvatarSelected(event)} />
+      <input ref={cloudUploadInputRef} type="file" multiple hidden data-cv-upload onChange={(event) => void uploadFiles(event)} />
       <aside className="cloud-sidebar">
         <div className="cloud-brand">
           <span className="cloud-mark"><Cloud size={19} /></span>
@@ -2823,6 +3052,8 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
             { id: 'favorites' as const, label: 'Favorites', icon: Star },
             { id: 'trash' as const, label: 'Trash', icon: Trash2 },
             { id: 'duplicates' as const, label: 'Duplicates', icon: Search },
+            { id: 'expiry' as const, label: 'Expiry', icon: CalendarClock },
+            { id: 'versions' as const, label: 'Versions', icon: CalendarClock },
             { id: 'security' as const, label: 'Security', icon: Shield },
             { id: 'backup' as const, label: 'Backup & restore', icon: Archive },
             { id: 'import' as const, label: 'Import local', icon: Upload },
@@ -2876,9 +3107,9 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
                   : cloudSection === 'trash'
                     ? 'Search Trash'
                     : 'Search the whole Cloud Vault'
-                : 'Search is available in file sections'}
+                : 'Search the whole Cloud Vault'}
               value={searchQuery}
-              onChange={(event) => setSearchQuery(event.target.value)}
+              onChange={(event) => updateCloudSearch(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === 'Escape' && searchQuery) {
                   event.preventDefault()
@@ -2897,7 +3128,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
 
         <div className="cloud-container">
           {error && <div className="cloud-error" role="alert">{error}</div>}
-          {notice && <div className="cloud-notice" role="status">{notice}</div>}
+          {notice && <div className="cloud-notice" role="status" style={{ whiteSpace: 'pre-line' }}>{notice}</div>}
           {cloudDueReminders.length > 0 && (
             <div className="cloud-notice" role="region" aria-label="Document expiry reminders" style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
               <strong style={{ fontSize: '0.8rem' }}>Expiry reminders (session-only)</strong>
@@ -2959,14 +3190,23 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
                 onOpenFile={(id) => { const it = items.find((x) => x.record.id === id); if (it) openCloudPreview(it) }}
                 onOpenFolder={(id) => { setCloudSection('files'); setActiveFolderId(id) }}
                 onPreview={(id) => { const it = items.find((x) => x.record.id === id); if (it) openCloudPreview(it) }}
-                onUpload={() => document.querySelector<HTMLInputElement>('input[type="file"][multiple]')?.click()}
+                onUpload={() => {
+                  const input = cloudUploadInputRef.current
+                  if (input) {
+                    input.value = ''
+                    input.click()
+                  }
+                }}
                 onCreateFolder={() => { setCloudSection('files'); setShowFolderForm(true) }}
                 onSearch={() => { setCloudSection('files'); searchInputRef.current?.focus() }}
                 onOpenFavorites={() => setCloudSection('favorites')}
+                thumbnails={thumbnailUrls}
+                thumbnailBadges={thumbnailBadges}
               />
             </section>
           )}
 
+          {cloudSection === 'dashboard' && <ExpiryCenter compact entries={items.map((item) => ({ id: item.record.id, name: item.metadata.name, expiryDate: item.metadata.expiryDate ?? null }))} onOpen={() => setCloudSection('expiry')} onSave={saveExpiry} />}
           {cloudSection === 'dashboard' && (() => {
             const today = todayISO()
             const buckets: Record<string, typeof items> = { expired: [], today: [], week: [], month: [], upcoming: [] }
@@ -3030,7 +3270,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
                 <button type="button" className="ds-button ds-button--secondary" onClick={() => setShowFolderForm((current) => !current)} disabled={busy}><FolderPlus size={16} /><span>New folder</span></button>
                 <label className={`ds-button ds-button--primary cloud-upload ${busy ? 'is-disabled' : ''}`}>
                   <Upload size={16} /><span>Upload files</span>
-                  <input type="file" multiple hidden disabled={busy} onChange={(event) => void uploadFiles(event)} />
+                  <input type="file" multiple hidden disabled={busy} data-cv-upload onChange={(event) => void uploadFiles(event)} />
                 </label>
               </div>
             </div>
@@ -3126,14 +3366,16 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
             <section className={`cloud-list ${viewMode === 'grid' ? 'cloud-grid' : 'cloud-list-table'}`} aria-label="Cloud files and folders">
               {visibleFolders.map((item) => isFolderMetadata(item.metadata) && (
                 <article className="cloud-row cloud-folder-row" key={item.record.id}>
-                  <label className="cloud-row-select">
-                    <input type="checkbox" checked={selectedIds.has(item.record.id)} onChange={() => toggleSelected(item.record.id)} aria-label={`Select ${item.metadata.name}`} />
-                  </label>
-                  <button type="button" className="cloud-folder-open" onClick={() => setActiveFolderId(item.record.id)}>
+                  <span className="cloud-row-icon-wrap">
+                    <label className="cloud-row-select">
+                      <input type="checkbox" checked={selectedIds.has(item.record.id)} onChange={() => toggleSelected(item.record.id)} aria-label={`Select ${item.metadata.name}`} />
+                    </label>
+                    <button type="button" className="cloud-folder-open" onClick={() => setActiveFolderId(item.record.id)}>
                     <span className="cloud-row-icon cloud-folder-icon"><Folder size={18} /></span>
                     <span className="cloud-row-copy"><strong>{item.metadata.name}</strong>{(item.metadata.tags ?? []).map((tag) => <span key={tag} className="cloud-tag-chip" onClick={(event) => { event.stopPropagation(); void toggleCloudTag(item, tag) }} title={`Remove ${tag}`}>{tag}</span>)}<small>Folder · {formatDate(item.metadata.modified)}</small></span>
                     <span className="cloud-row-action">Open <ChevronRight size={14} /></span>
                   </button>
+                  </span>
                   <div className="cloud-row-actions">
                     <button type="button" className="cloud-icon-action" onClick={() => beginCloudKeywords(item)} aria-label={`Edit search keywords for ${item.metadata.name}`} title="Add or edit search keywords"><Tag size={17} /></button>
                     <button type="button" className="cloud-icon-action" onClick={() => void toggleCloudPin(item)} disabled={busy} aria-label={item.metadata.pinned === true ? `Unpin ${item.metadata.name}` : `Pin ${item.metadata.name}`} title={item.metadata.pinned === true ? 'Unpin' : 'Pin'}><Pin size={17} /></button>
@@ -3144,45 +3386,22 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
                 </article>
               ))}
               {visibleFiles.map((item) => isFileMetadata(item.metadata) && (
-                <article className="cloud-row cloud-file-row" key={item.record.id}>
-                  <label className="cloud-row-select">
-                    <input type="checkbox" checked={selectedIds.has(item.record.id)} onChange={() => toggleSelected(item.record.id)} aria-label={`Select ${item.metadata.name}`} />
-                  </label>
-                  <span className="cloud-row-icon">
-                    {thumbnailUrls[item.record.id] ? (
-                      <img
-                        src={thumbnailUrls[item.record.id]}
-                        alt=""
-                        className="cloud-thumbnail"
-                        draggable={false}
-                      />
-                    ) : (
-                      <FileTypeIcon name={item.metadata.name} type={item.metadata.type} size={18} className="file-icon" />
-                    )}
-                  </span>
+                <article className="cloud-row cloud-file-row" key={item.record.id} data-type={isFileMetadata(item.metadata) ? item.metadata.type.split('/')[0] : undefined}>
+                  <span className="cloud-row-icon-wrap">
+                    <label className="cloud-row-select">
+                      <input type="checkbox" checked={selectedIds.has(item.record.id)} onChange={() => toggleSelected(item.record.id)} aria-label={`Select ${item.metadata.name}`} />
+                    </label>
+                    <span className="cloud-row-icon">
+                      {fileThumb(item)}
+                    </span>
+                    </span>
                   <span className="cloud-row-copy">
                     <strong>{item.metadata.name}</strong>{(item.metadata.tags ?? []).map((tag) => <span key={tag} className="cloud-tag-chip" onClick={(event) => { event.stopPropagation(); void toggleCloudTag(item, tag) }} title={`Remove ${tag}`}>{tag}</span>)}
-                    {item.metadata.expiryDate ? <span className="cloud-expiry-chip" style={{ marginLeft: '0.35rem', fontSize: '0.7rem', color: getExpiryStatus(item.metadata.expiryDate) === 'expired' ? '#f87171' : getExpiryStatus(item.metadata.expiryDate) === 'today' ? '#fbbf24' : '#60a5fa' }}>{getExpiryLabel(getExpiryStatus(item.metadata.expiryDate), daysUntilExpiry(item.metadata.expiryDate))}</span> : null}
+                    {item.metadata.expiryDate ? (() => {
+                      const status = getExpiryStatus(item.metadata.expiryDate)
+                      return <span className="cloud-expiry-chip" style={{ marginLeft: '0.35rem', fontSize: '0.7rem', color: status === 'expired' ? '#f87171' : status === 'today' ? '#fbbf24' : '#60a5fa' }}>{status === 'expired' ? 'Expired' : getExpiryLabel(status, daysUntilExpiry(item.metadata.expiryDate))}</span>
+                    })() : null}
                     <small>{item.record.status === 'deleting' ? 'Deletion pending · retry to finish' : `${formatBytes(item.metadata.bytes)} · ${formatDate(item.metadata.modified)}`}</small>
-                    <input type="date" className="ds-input cloud-expiry-date" aria-label={`Expiry date for ${item.metadata.name}`} value={item.metadata.expiryDate ?? ''} onChange={(event) => void updateCloudExpiry(item, event.target.value || null)} style={{ marginTop: '0.2rem', maxWidth: 150 }} />
-                    {item.metadata.expiryDate && (
-                      <span style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', marginTop: '0.2rem', flexWrap: 'wrap' }}>
-                        <label style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', fontSize: '0.68rem', color: '#94a3b8' }}>
-                          <input type="checkbox" checked={item.metadata.reminderEnabled !== false} onChange={(event) => void updateCloudExpiry(item, item.metadata.expiryDate ?? null, event.target.checked, undefined)} />
-                          Remind
-                        </label>
-                        {[30, 15, 7, 1].map((day) => {
-                          const currentDays = Array.isArray(item.metadata.reminderDays) ? item.metadata.reminderDays : [30, 15, 7, 1]
-                          const active = currentDays.includes(day)
-                          return (
-                            <button key={day} type="button" className="cloud-tag-chip" aria-pressed={active} style={{ cursor: 'pointer', opacity: active ? 1 : 0.45 }} onClick={() => {
-                              const next = active ? currentDays.filter((entry) => entry !== day) : [...currentDays, day].sort((a, b) => b - a)
-                              void updateCloudExpiry(item, item.metadata.expiryDate ?? null, undefined, next)
-                            }}>{day}d</button>
-                          )
-                        })}
-                      </span>
-                    )}
                   </span>
                   <div className="cloud-row-actions">
                     <button type="button" className="cloud-icon-action" onClick={() => beginCloudKeywords(item)} aria-label={`Edit search keywords for ${item.metadata.name}`} title="Add or edit search keywords"><Tag size={17} /></button>
@@ -3194,7 +3413,8 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
                   </div>
                 </article>
               ))}
-              {visibleFolders.length === 0 && visibleFiles.length === 0 && <div className="cloud-empty">
+              {busy && visibleFolders.length === 0 && visibleFiles.length === 0 && <div className="cv-skeleton" role="status" aria-label="Loading"><i /><i /><i /></div>}
+              {!busy && visibleFolders.length === 0 && visibleFiles.length === 0 && <div className="cloud-empty">
                 <Cloud size={24} />
                 <strong>This folder is empty</strong>
                 <span>Upload encrypted files or create a folder.</span>
@@ -3246,6 +3466,12 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
             </section>
           )}
 
+          {cloudSection === 'duplicates' && <DuplicateCenter busy={busy} groups={(DEMO ? [items.filter((i) => i.record.id === 'demo-4' || i.record.id === 'demo-6')] : duplicateGroups).map((g) => g.map(toDupFile))} possibleGroups={(DEMO ? [] : duplicatePossibleGroups).map((g) => g.map(toDupFile))} files={items.filter((i) => isFileMetadata(i.metadata) && (i.record.status === 'complete' || i.record.status === 'deleting')).map(toDupFile)} onRemove={async (id) => {
+            const item = items.find((i) => i.record.id === id)
+            if (!item) return
+            if (DEMO) setItems((current) => current.filter((i) => i.record.id !== id))
+            else await requestFileDelete(item)
+          }} />}
           {cloudSection === 'duplicates' && (
             <section className="cloud-section" aria-labelledby="cloud-duplicates-title">
               <div className="cloud-heading cloud-page-heading">
@@ -3265,51 +3491,8 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
                   <progress value={duplicateScanProgress.done} max={duplicateScanProgress.total || 1} />
                 </div>
               )}
-              {duplicateGroups.length === 0 && duplicateScanProgress === null && (
+              {duplicateGroups.length + duplicatePossibleGroups.length === 0 && duplicateScanProgress === null && (
                 <div className="cloud-empty"><Cloud size={24} /><strong>No duplicate scan yet</strong><span>Run a scan to find identical files.</span></div>
-              )}
-              {duplicateGroups.map((group, index) => {
-                const bytes = isFileMetadata(group[0].metadata) ? group[0].metadata.bytes : 0
-                const recoverable = bytes * (group.length - 1)
-                return (
-                  <div key={index} className="cloud-duplicate-group" style={{ marginBottom: '1rem', border: '1px solid #374151', borderRadius: 8, padding: '0.75rem' }}>
-                    <strong style={{ fontSize: '0.85rem' }}>Group {index + 1}: {group.length} identical files · {formatBytes(bytes)} each · recoverable {formatBytes(recoverable)}</strong>
-                    <ul style={{ listStyle: 'none', padding: 0, margin: '0.5rem 0' }}>
-                      {group.map((item) => (
-                        <li key={item.record.id} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.25rem 0' }}>
-                          <input type="checkbox" aria-label={`Select ${item.metadata.name}`} onChange={(event) => {
-                            const checked = event.target.checked
-                            if (!checked) return
-                            // keep at least one copy unselected by default: select all but first
-                          }} />
-                          <span style={{ flex: 1, fontSize: '0.8rem' }}>{item.metadata.name}</span>
-                          <span style={{ fontSize: '0.7rem', color: '#9ca3af' }}>{formatDate(item.metadata.modified)}</span>
-                          <button type="button" className="ds-button ds-button--ghost" onClick={() => openCloudPreview(item)}>Preview</button>
-                          <button type="button" className="ds-button ds-button--ghost" onClick={() => { setCloudSection('files'); setActiveFolderId(item.metadata.parentId ?? null) }}>Open folder</button>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )
-              })}
-              {duplicateGroups.length > 0 && (
-                <div style={{ marginTop: '1rem' }}>
-                  <button
-                    type="button"
-                    className="ds-button ds-button--danger"
-                    onClick={() => {
-                      const toRemove: DecryptedItem[] = []
-                      for (const group of duplicateGroups) {
-                        // Keep first copy, select the rest
-                        for (let i = 1; i < group.length; i += 1) toRemove.push(group[i])
-                      }
-                      if (toRemove.length === 0) return
-                      void removeDuplicateCopies(toRemove)
-                    }}
-                  >
-                    Move extra copies to trash (keep one per group)
-                  </button>
-                </div>
               )}
             </section>
           )}
@@ -3518,6 +3701,8 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
             </section>
           </section>}
 
+          {cloudSection === 'expiry' && <ExpiryCenter entries={items.map((item) => ({ id: item.record.id, name: item.metadata.name, expiryDate: item.metadata.expiryDate ?? null }))} onOpen={() => setCloudSection('expiry')} onSave={saveExpiry} />}
+          {cloudSection === 'versions' && <VersionCenter busy={busy} current={items.filter((item) => isFileMetadata(item.metadata) && item.record.status === 'complete')} previous={versions} onUpload={uploadVersion} onRestore={restoreVersion} onDelete={deleteVersions} onPreview={(item) => void openCloudPreview(item)} onDownload={(item) => void downloadFile(item)} />}
           {cloudSection === 'import' && <section className="cloud-section" aria-labelledby="cloud-import-title">
             <div className="cloud-heading cloud-page-heading">
               <div>
@@ -3547,6 +3732,9 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
           { id: 'files' as const, label: 'Files', icon: Folder },
           { id: 'favorites' as const, label: 'Favorites', icon: Star },
           { id: 'trash' as const, label: 'Trash', icon: Trash2 },
+          { id: 'expiry' as const, label: 'Expiry', icon: CalendarClock },
+            { id: 'versions' as const, label: 'Versions', icon: CalendarClock },
+          { id: 'duplicates' as const, label: 'Duplicates', icon: Search },
           { id: 'security' as const, label: 'Security', icon: Shield },
           { id: 'backup' as const, label: 'Backup', icon: Archive },
           { id: 'import' as const, label: 'Import', icon: Upload },
@@ -3607,3 +3795,6 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
     </main>
   )
 }
+
+
+

@@ -38,11 +38,19 @@ interface ItemRow {
   data_length: number | string
 }
 
-interface CloudListRow extends ItemRow {
+interface CloudListRow {
+  id: string
+  item_kind: 'file' | 'folder'
+  status: 'uploading' | 'complete' | 'deleting' | 'trashed'
+  parent_id: string | null
+  parent_indexed?: boolean
+  chunk_count: number
+  chunk_size: number
+  data_length: number | string
   encrypted_metadata: string
   metadata_iv: string
   created_at: string
-  updated_at: string
+  updated_at?: string
 }
 
 class HttpError extends Error {
@@ -217,27 +225,54 @@ async function authenticate(request: Request, env: CloudEnv): Promise<Authentica
   return { id: user.id, accessToken }
 }
 
+function summarizeSupabaseError(body: string): string {
+  let detail = body.trim()
+  try {
+    const parsed = JSON.parse(detail) as Record<string, unknown>
+    const candidate = parsed.message ?? parsed.details ?? parsed.hint
+    if (typeof candidate === 'string') detail = candidate
+  } catch {
+    // Supabase can return plain text; keep it as-is.
+  }
+  const compact = detail.replace(/\s+/g, ' ').trim()
+  return compact.length > 400 ? `${compact.slice(0, 400)}…` : compact
+}
+
 async function supabase(
   env: CloudEnv,
   user: AuthenticatedUser,
   path: string,
   init: RequestInit = {},
 ): Promise<Response> {
-  const response = await fetch(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/${path}`, {
-    ...init,
-    headers: {
-      apikey: env.SUPABASE_PUBLISHABLE_KEY,
-      Authorization: `Bearer ${user.accessToken}`,
-      'Content-Type': 'application/json',
-      ...init.headers,
-    },
-  })
-  if (!response.ok) {
-    if (response.status === 409) throw new HttpError(409, 'Cloud item conflicts with an existing revision; no data was overwritten')
-    if (response.status === 401 || response.status === 403) throw new HttpError(403, 'Database authorization rejected this operation')
-    throw new HttpError(502, 'Cloud database operation failed')
+  let response: Response | null = null
+  let lastDetail = ''
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    response = await fetch(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/${path}`, {
+      ...init,
+      headers: {
+        apikey: env.SUPABASE_PUBLISHABLE_KEY,
+        Authorization: `Bearer ${user.accessToken}`,
+        'Content-Type': 'application/json',
+        ...init.headers,
+      },
+    })
+    if (response.ok) return response
+    lastDetail = await response.text().catch(() => '')
+    // Transient Supabase/edge failures should not fail the whole unlock on the first attempt.
+    if (![502, 503, 504].includes(response.status) || attempt === 2) break
+    await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)))
   }
-  return response
+  console.error('Supabase request failed', { path, status: response?.status, detail: lastDetail.slice(0, 500) })
+  if (!response) throw new HttpError(502, 'Cloud database operation failed')
+  if (response.status === 401) throw new HttpError(401, 'Your cloud session is invalid or expired')
+  if (response.status === 409) throw new HttpError(409, 'Cloud item conflicts with an existing revision; no data was overwritten')
+  if (response.status === 403) {
+    const detail = summarizeSupabaseError(lastDetail)
+    throw new HttpError(403, `Database authorization rejected this operation${detail ? `: ${detail}` : ''}`)
+  }
+  const status = response.status === 400 || response.status === 404 ? response.status : 502
+  const detail = summarizeSupabaseError(lastDetail)
+  throw new HttpError(status, `Cloud database operation failed (${status})${detail ? `: ${detail}` : ''}`)
 }
 
 async function selectRows<T>(
@@ -246,6 +281,37 @@ async function selectRows<T>(
   tableQuery: string,
 ): Promise<T[]> {
   return await (await supabase(env, user, tableQuery)).json() as T[]
+}
+
+async function selectListFallback<T>(
+  env: CloudEnv,
+  user: AuthenticatedUser,
+  fullQuery: string,
+  stableQuery: string,
+): Promise<T[]> {
+  try {
+    return await selectRows<T>(env, user, fullQuery)
+  } catch (cause) {
+    if (!(cause instanceof HttpError) || (cause.status !== 400 && cause.status !== 404)) throw cause
+    return await selectRows<T>(env, user, stableQuery)
+  }
+}
+
+async function selectUnindexedWithFallback(env: CloudEnv, user: AuthenticatedUser): Promise<unknown[]> {
+  const full = `cloud_vault_items?owner_id=eq.${user.id}&parent_indexed=eq.false&select=id,item_kind,status,parent_id,parent_indexed,encrypted_metadata,metadata_iv,chunk_count,chunk_size,data_length,created_at,updated_at`
+  const withoutUpdatedAt = `cloud_vault_items?owner_id=eq.${user.id}&parent_indexed=eq.false&select=id,item_kind,status,parent_id,parent_indexed,encrypted_metadata,metadata_iv,chunk_count,chunk_size,data_length,created_at`
+  const withoutParentIndex = `cloud_vault_items?owner_id=eq.${user.id}&select=id,item_kind,status,parent_id,encrypted_metadata,metadata_iv,chunk_count,chunk_size,data_length,created_at`
+  try {
+    return await selectRows<unknown>(env, user, full)
+  } catch (cause) {
+    if (!(cause instanceof HttpError) || (cause.status !== 400 && cause.status !== 404)) throw cause
+    try {
+      return await selectRows<unknown>(env, user, withoutUpdatedAt)
+    } catch (retryCause) {
+      if (!(retryCause instanceof HttpError) || (retryCause.status !== 400 && retryCause.status !== 404)) throw retryCause
+      return await selectRows<unknown>(env, user, withoutParentIndex)
+    }
+  }
 }
 
 async function requireItem(
@@ -339,7 +405,7 @@ async function removeTrashedItem(env: CloudEnv, user: AuthenticatedUser, item: I
       const chunks = await listChunks(env, user, id)
       if (chunks.length) await deleteObjects(env, chunks.map((chunk) => chunk.object_key))
     }
-    const inList = ids.map((id) => `id.eq.${id}`).join(',')
+    const inList = ids.map((id) => id).join(',')
     const deleted = await supabase(env, user, `cloud_vault_items?owner_id=eq.${user.id}&id=in.(${inList})`, {
       method: 'DELETE',
       headers: { Prefer: 'return=representation' },
@@ -453,12 +519,24 @@ async function route(request: Request, env: CloudEnv, user: AuthenticatedUser): 
   const method = request.method.toUpperCase()
 
   if (path === 'config' && method === 'GET') {
-    const rows = await selectRows<CloudKeyConfigRow>(
-      env,
-      user,
-      `cloud_vault_config?owner_id=eq.${user.id}&select=format_version,kdf_salt,wrapped_vmk,wrap_iv,kdf_iterations,recovery_wrapped_vmk,recovery_iv,pending_kdf_salt,pending_wrapped_vmk,pending_wrap_iv,pending_kdf_iterations`,
-    )
-    return rows[0] ? responseJson(rows[0]) : responseJson({ exists: false })
+    try {
+      const rows = await selectRows<CloudKeyConfigRow>(
+        env,
+        user,
+        `cloud_vault_config?owner_id=eq.${user.id}&select=format_version,kdf_salt,wrapped_vmk,wrap_iv,kdf_iterations,recovery_wrapped_vmk,recovery_iv,pending_kdf_salt,pending_wrapped_vmk,pending_wrap_iv,pending_kdf_iterations`,
+      )
+      return rows[0] ? responseJson(rows[0]) : responseJson({ exists: false })
+    } catch (cause) {
+      // Older schemas may predate the pending password-change columns. Unlock only
+      // needs the core wrapper; password changes will then fail closed until migrated.
+      if (!(cause instanceof HttpError) || (cause.status !== 400 && cause.status !== 404)) throw cause
+      const rows = await selectRows<CloudKeyConfigRow>(
+        env,
+        user,
+        `cloud_vault_config?owner_id=eq.${user.id}&select=format_version,kdf_salt,wrapped_vmk,wrap_iv,kdf_iterations,recovery_wrapped_vmk,recovery_iv`,
+      )
+      return rows[0] ? responseJson(rows[0]) : responseJson({ exists: false })
+    }
   }
   if (path === 'config' && method === 'PUT') {
     const existing = await selectRows<{ owner_id: string }>(
@@ -581,26 +659,51 @@ async function route(request: Request, env: CloudEnv, user: AuthenticatedUser): 
     return new Response(null, { status: 204 })
   }
   if (path === 'items' && method === 'GET') {
-    const rows = await selectRows<CloudListRow>(
-      env,
-      user,
-      `cloud_vault_items?owner_id=eq.${user.id}&select=id,item_kind,status,parent_id,parent_indexed,encrypted_metadata,metadata_iv,chunk_count,chunk_size,data_length,created_at,updated_at&order=updated_at.desc`,
-    )
+    let rows: CloudListRow[]
+    try {
+      rows = await selectRows<CloudListRow>(
+        env,
+        user,
+        `cloud_vault_items?owner_id=eq.${user.id}&select=id,item_kind,status,parent_id,parent_indexed,encrypted_metadata,metadata_iv,chunk_count,chunk_size,data_length,created_at,updated_at&order=updated_at.desc`,
+      )
+    } catch (cause) {
+      // Older/dev schemas may not have the newer parent_indexed column or a usable updated_at index.
+      // The client does not need those fields for the list, so retry with the stable projection.
+      if (!(cause instanceof HttpError) || (cause.status !== 400 && cause.status !== 404)) throw cause
+      rows = await selectRows<CloudListRow>(
+        env,
+        user,
+        `cloud_vault_items?owner_id=eq.${user.id}&select=id,item_kind,status,parent_id,encrypted_metadata,metadata_iv,chunk_count,chunk_size,data_length,created_at`,
+      )
+    }
     return responseJson(rows.filter((item) => item.status === 'complete' || item.status === 'deleting'))
   }
   if (path === 'items/unindexed' && method === 'GET') {
-    const rows = await selectRows<unknown>(
-      env,
-      user,
-      `cloud_vault_items?owner_id=eq.${user.id}&parent_indexed=eq.false&select=id,item_kind,status,parent_id,parent_indexed,encrypted_metadata,metadata_iv,chunk_count,chunk_size,data_length,created_at,updated_at`,
-    )
+    const rows = await selectUnindexedWithFallback(env, user)
     return responseJson(rows.filter((row) => (row as { status?: string }).status !== 'trashed'))
   }
   if (path === 'items/trash' && method === 'GET') {
-    const rows = await selectRows<CloudListRow>(
+    const rows = await selectListFallback<CloudListRow>(
       env,
       user,
       `cloud_vault_items?owner_id=eq.${user.id}&status=eq.trashed&select=id,item_kind,status,parent_id,parent_indexed,encrypted_metadata,metadata_iv,chunk_count,chunk_size,data_length,created_at,updated_at&order=updated_at.asc`,
+      `cloud_vault_items?owner_id=eq.${user.id}&status=eq.trashed&select=id,item_kind,status,parent_id,encrypted_metadata,metadata_iv,chunk_count,chunk_size,data_length,created_at`,
+    )
+    return responseJson(rows)
+  }
+  if (path === 'items/favorites' && method === 'GET') {
+    const favoriteIds = await selectRows<{ item_id: string }>(
+      env,
+      user,
+      `cloud_vault_favorites?owner_id=eq.${user.id}&select=item_id`,
+    )
+    if (!favoriteIds.length) return responseJson([])
+    const inList = favoriteIds.map((row) => row.item_id).join(',')
+    const rows = await selectListFallback<CloudListRow>(
+      env,
+      user,
+      `cloud_vault_items?owner_id=eq.${user.id}&id=in.(${inList})&status=eq.complete&select=id,item_kind,status,parent_id,parent_indexed,encrypted_metadata,metadata_iv,chunk_count,chunk_size,data_length,created_at,updated_at&order=created_at.asc`,
+      `cloud_vault_items?owner_id=eq.${user.id}&id=in.(${inList})&status=eq.complete&select=id,item_kind,status,parent_id,encrypted_metadata,metadata_iv,chunk_count,chunk_size,data_length,created_at`,
     )
     return responseJson(rows)
   }
@@ -871,11 +974,12 @@ async function route(request: Request, env: CloudEnv, user: AuthenticatedUser): 
       `cloud_vault_favorites?owner_id=eq.${user.id}&select=item_id`,
     )
     if (!favoriteIds.length) return responseJson([])
-    const inList = favoriteIds.map((row) => `id.eq.${row.item_id}`).join(',')
-    const rows = await selectRows<CloudListRow>(
+    const inList = favoriteIds.map((row) => row.item_id).join(',')
+    const rows = await selectListFallback<CloudListRow>(
       env,
       user,
       `cloud_vault_items?owner_id=eq.${user.id}&id=in.(${inList})&status=eq.complete&select=id,item_kind,status,parent_id,parent_indexed,encrypted_metadata,metadata_iv,chunk_count,chunk_size,data_length,created_at,updated_at&order=created_at.asc`,
+      `cloud_vault_items?owner_id=eq.${user.id}&id=in.(${inList})&status=eq.complete&select=id,item_kind,status,parent_id,encrypted_metadata,metadata_iv,chunk_count,chunk_size,data_length,created_at`,
     )
     return responseJson(rows)
   }
@@ -929,7 +1033,7 @@ async function route(request: Request, env: CloudEnv, user: AuthenticatedUser): 
       if (!row) throw new HttpError(404, 'Cloud item not found')
       if (row.status !== 'complete') throw new HttpError(409, 'Trash is blocked while an item is not complete')
     }
-    const inList = ids.map((id) => `id.eq.${id}`).join(',')
+    const inList = ids.map((id) => id).join(',')
     const updated = await supabase(env, user, `cloud_vault_items?owner_id=eq.${user.id}&id=in.(${inList})`, {
       method: 'PATCH',
       headers: { Prefer: 'return=representation' },
@@ -962,7 +1066,7 @@ async function route(request: Request, env: CloudEnv, user: AuthenticatedUser): 
       const parent = items.find((entry) => entry.id === row.parent_id)
       if (!parent || parent.status !== 'complete') throw new HttpError(409, 'Restore is blocked because a required parent folder is missing')
     }
-    const inList = ids.map((id) => `id.eq.${id}`).join(',')
+    const inList = ids.map((id) => id).join(',')
     const updated = await supabase(env, user, `cloud_vault_items?owner_id=eq.${user.id}&id=in.(${inList})`, {
       method: 'PATCH',
       headers: { Prefer: 'return=representation' },
@@ -1028,9 +1132,8 @@ export async function onRequest(context: { request: Request; env: CloudEnv }): P
       throw new HttpError(429, 'Cloud API rate limit reached; wait before trying again')
     }
     return await route(request, env, user)
-  } catch (cause) {
+} catch (cause) {
     if (cause instanceof HttpError) return responseJson({ error: cause.message }, cause.status)
-    console.error('Cloud API request failed')
     return responseJson({ error: 'Cloud storage operation failed; try again' }, 500)
   }
 }

@@ -1,0 +1,77 @@
+/* Aurora: final design layer. Cloud Vault only; Local Vault is untouched. */
+:root:has(.cloud-shell) {
+  --frame:#070818; --sheet:#0b0d22; --a1:#2ee6c9; --a2:#7c6cff; --a3:#ff6fb5;
+  --grad:linear-gradient(115deg,var(--a1),#4fb4ff 45%,var(--a2));
+  --glass:linear-gradient(155deg,rgba(255,255,255,.085),rgba(255,255,255,.025));
+  --line:rgba(178,186,255,.16); --glow:0 18px 50px -22px rgba(124,108,255,.75);
+  --ds-color-canvas:#070818; --ds-color-bg:#0b0d22; --ds-color-sidebar:#070818;
+  --ds-color-surface:#12152e; --ds-color-surface-raised:#191d3d; --ds-color-surface-overlay:#20254b; --ds-color-surface-hover:#252b56;
+  --ds-color-border-soft:rgba(178,186,255,.09); --ds-color-border:var(--line); --ds-color-border-strong:rgba(178,186,255,.3);
+  --ds-color-text:#f2f3ff; --ds-color-text-muted:#b3b8dc; --ds-color-text-subtle:#8a90ba;
+  --ds-color-accent:#2ee6c9; --ds-color-accent-hover:#72f2de; --ds-color-text-on-accent:#06121d;
+  --ds-color-accent-soft:rgba(46,230,201,.12); --ds-color-accent-soft-strong:rgba(124,108,255,.28); --ds-color-accent-border:rgba(124,108,255,.55);
+  --cv-tint:#72f2de; --cv-tint-rgb:46,230,201;
+}
+.cloud-shell, .cloud-shell.cloud-workspace { background:radial-gradient(700px 500px at 8% -5%,rgba(124,108,255,.3),transparent 70%),radial-gradient(800px 600px at 105% 25%,rgba(46,230,201,.17),transparent 70%),radial-gradient(700px 500px at 45% 115%,rgba(255,111,181,.15),transparent 70%),#070818; background-attachment:fixed; }
+.cloud-shell { font-feature-settings:"ss01","cv11"; -webkit-font-smoothing:antialiased; }
+.cloud-workspace .cloud-sidebar { background:transparent; }
+.cloud-workspace > section { background:linear-gradient(180deg,rgba(18,21,48,.78),rgba(10,12,32,.88)); border-color:var(--line); box-shadow:inset 0 1px rgba(255,255,255,.06),0 30px 80px -40px #000; }
+.cloud-workspace header { background:transparent; }
+
+/* Type */
+.cloud-workspace h1, .cloud-shell .cloud-card h1 { font-weight:750; letter-spacing:-.04em; background:linear-gradient(100deg,#fff 35%,#b9c4ff 70%,#72f2de); background-clip:text; -webkit-background-clip:text; color:transparent; }
+.cloud-workspace h2 { letter-spacing:-.02em; font-weight:650; }
+.cloud-workspace .cloud-eyebrow { color:var(--a1); }
+
+/* Hero headers */
+.cloud-workspace .cloud-page-heading, .cloud-workspace .xp > header, .cloud-workspace .vh > header { position:relative; overflow:hidden; padding:clamp(20px,3.4vw,36px); border-radius:26px; border:1px solid var(--line); background:radial-gradient(420px 220px at 88% 0,rgba(255,111,181,.35),transparent 70%),radial-gradient(500px 260px at 60% 120%,rgba(46,230,201,.3),transparent 70%),linear-gradient(120deg,#24235f,#15183c); box-shadow:var(--glow),inset 0 1px rgba(255,255,255,.14); }
+
+/* Glass surfaces on every screen */
+.cloud-workspace :is(.cloud-panel,.cloud-stat,.cloud-list-table,.cloud-status-card,.vault-dashboard-card,.xp-panel,.xp-stage,.dc-group,.dc-bar,.vh-line li,.cloud-card) { background:var(--glass); border:1px solid var(--line); border-radius:20px; box-shadow:inset 0 1px rgba(255,255,255,.07),0 20px 44px -34px #000; backdrop-filter:blur(14px); }
+.cloud-shell .cloud-card { background:var(--glass); border-radius:28px; box-shadow:var(--glow); backdrop-filter:blur(24px); }
+.cloud-workspace :is(.cloud-stat,.vault-dashboard-card,.xp-stage,.vh-line li,.vault-dashboard-category) { transition:transform .25s var(--cv-ease),box-shadow .25s,border-color .25s; }
+.cloud-workspace :is(.cloud-stat,.vault-dashboard-card,.xp-stage,.vh-line li,.vault-dashboard-category):hover { transform:translateY(-4px); border-color:var(--ds-color-accent-border); box-shadow:var(--glow); }
+.cloud-workspace .cloud-stat:first-child, .cloud-workspace .vault-dashboard-card:first-child { background:var(--grad); border-color:transparent; color:#06121d; box-shadow:var(--glow); }
+.cloud-workspace :is(.cloud-stat,.vault-dashboard-card):first-child * { color:#06121d; }
+.cloud-workspace :is(.cloud-stat-icon,.vault-dashboard-card-icon,.vault-dashboard-category-icon,.cloud-row-icon) { border-radius:14px; box-shadow:inset 0 1px rgba(255,255,255,.14); }
+.cloud-workspace .vault-dashboard-category { background:var(--glass); border-radius:18px; border-color:var(--line); }
+.cloud-workspace .vault-dashboard-category-icon { filter:hue-rotate(20deg) saturate(1.3) drop-shadow(0 4px 10px rgba(124,108,255,.6)); }
+
+/* Buttons and fields */
+.cloud-shell .cloud-workspace, .cloud-workspace button { -webkit-tap-highlight-color:transparent; }
+.cloud-shell :is(.cloud-primary,.ds-button--primary,.cloud-actions button:last-child) { background:var(--grad); color:#06121d; border:0; font-weight:650; box-shadow:0 10px 28px -12px var(--a2); }
+.cloud-shell :is(.cloud-primary,.ds-button--primary):hover:not(:disabled) { filter:brightness(1.12); translate:0 -2px; box-shadow:0 16px 36px -12px var(--a2); }
+.cloud-shell .cloud-primary svg, .cloud-shell .ds-button--primary svg { color:#06121d; }
+.cloud-workspace .ds-button--secondary { background:var(--glass); border:1px solid var(--line); }
+.cloud-shell :is(input:not([type="checkbox"],[type="radio"]),select,textarea) { background-color:rgba(5,6,22,.55); border-color:var(--line); border-radius:13px; }
+.cloud-shell :is(input,select,textarea):focus-visible { border-color:var(--a2); box-shadow:0 0 0 4px rgba(124,108,255,.25); }
+
+/* Navigation */
+.cloud-workspace .cloud-nav-item.active { background:linear-gradient(100deg,rgba(124,108,255,.34),rgba(46,230,201,.12)); box-shadow:inset 0 0 0 1px var(--line),var(--glow); }
+.cloud-workspace .cloud-nav-item.active::before { background:var(--grad); box-shadow:0 0 12px var(--a1); }
+.cloud-workspace .cloud-nav-item:hover { translate:3px 0; }
+
+/* Files */
+.cloud-workspace .cloud-row:hover { background:linear-gradient(90deg,color-mix(in srgb,var(--type) 17%,transparent),transparent 75%); }
+.cloud-workspace .cloud-grid .cloud-row { background:radial-gradient(240px 150px at 0 0,color-mix(in srgb,var(--type) 24%,transparent),transparent 75%),var(--ds-color-surface); border-color:var(--line); border-radius:22px; }
+.cloud-workspace .cloud-grid .cloud-row:hover { transform:translateY(-5px); border-color:var(--type); box-shadow:0 22px 44px -26px var(--type); }
+.cloud-workspace .cloud-grid .cloud-row-select { left:auto; right:8px; top:8px; }
+.cloud-workspace .cloud-row-icon { box-shadow:0 8px 22px -12px var(--type); }
+.cloud-workspace .cloud-filter-chip:hover { border-color:var(--a1); translate:0 -1px; }
+
+/* Empty, loading, dialogs, preview */
+.cloud-workspace .cloud-empty, .cloud-workspace .vault-dashboard-empty { background:radial-gradient(260px 180px at 50% 25%,rgba(124,108,255,.24),transparent 70%); }
+.cloud-workspace .cloud-empty > svg { background:var(--grad); color:#06121d; box-shadow:var(--glow); animation:au-float 3.5s ease-in-out infinite; }
+.cloud-shell .cv-skeleton i { background-image:linear-gradient(100deg,var(--ds-color-surface) 30%,#343a78 50%,var(--ds-color-surface) 70%); }
+:root:has(.cloud-shell) [role="dialog"] { background:linear-gradient(165deg,rgba(35,40,86,.94),rgba(13,15,40,.96)); border:1px solid var(--line); box-shadow:var(--glow),0 50px 120px -30px #000; backdrop-filter:blur(24px); }
+:root:has(.cloud-shell) .modal-backdrop { background:rgba(5,5,20,.66); }
+body.cv-drag:has(.cloud-shell)::after { border-color:var(--a1); background:rgba(18,16,56,.9); }
+@keyframes au-float { 50% { translate:0 -6px; } }
+
+@media (max-width:720px) {
+  .cloud-workspace > section { background:transparent; }
+  .cloud-workspace .cloud-page-heading { border-radius:22px; }
+  .cloud-workspace .cloud-mobile-nav { background:rgba(17,19,46,.82); backdrop-filter:blur(22px) saturate(1.5); box-shadow:var(--glow); }
+  .cloud-workspace .cloud-mobile-nav button.active { background:linear-gradient(160deg,rgba(124,108,255,.4),rgba(46,230,201,.15)); border-radius:14px; box-shadow:none; }
+}
+@media (prefers-reduced-motion:reduce) { .cloud-workspace *, .cloud-workspace .cloud-empty > svg { animation:none !important; transition:none !important; } }

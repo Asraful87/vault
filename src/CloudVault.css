@@ -51,7 +51,7 @@
 }
 
 .cloud-card > svg {
-  color: #b7bcff;
+  color: var(--cv-tint,#b7bcff);
 }
 
 .cloud-card .cloud-mark {
@@ -159,7 +159,7 @@
   border: 1px solid var(--ds-color-accent-border);
   border-radius: var(--ds-radius-md);
   background: linear-gradient(140deg, rgba(110, 119, 255, 0.3), rgba(110, 119, 255, 0.08));
-  color: #dfe2ff;
+  color: var(--cv-tint,#dfe2ff);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
@@ -255,7 +255,7 @@
   border-radius: var(--ds-radius-sm);
   background: transparent;
   padding: 8px 10px;
-  color: #b6bbff;
+  color: var(--cv-tint,#b6bbff);
   font-size: var(--ds-text-xs);
   font-weight: 600;
   cursor: pointer;
@@ -265,7 +265,7 @@
 
 .cloud-text-button:hover:not(:disabled) {
   background: var(--ds-color-accent-soft);
-  color: #d8dbff;
+  color: var(--cv-tint,#d8dbff);
 }
 
 .cloud-error,
@@ -341,7 +341,7 @@
 }
 
 .cloud-progress-actions strong {
-  color: #c9cdff;
+  color: var(--cv-tint,#c9cdff);
   font-variant-numeric: tabular-nums;
   font-size: var(--ds-text-sm);
 }
@@ -452,11 +452,11 @@
 .cloud-nav-item.active {
   border-color: var(--ds-color-accent-border);
   background: var(--ds-color-accent-soft);
-  color: #e7e9ff;
+  color: var(--cv-tint,#e7e9ff);
 }
 
 .cloud-nav-item.active svg {
-  color: #bcc1ff;
+  color: var(--cv-tint,#bcc1ff);
 }
 
 .cloud-nav-item:focus-visible {
@@ -491,7 +491,7 @@
 }
 
 .cloud-status-head svg {
-  color: #aab0ff;
+  color: var(--cv-tint,#aab0ff);
 }
 
 .cloud-status-card > strong {
@@ -530,7 +530,7 @@
   border: 1px solid var(--ds-color-accent-border);
   border-radius: var(--ds-radius-md);
   background: var(--ds-color-accent-soft);
-  color: #cdd1ff;
+  color: var(--cv-tint,#cdd1ff);
 }
 
 .cloud-account-copy {
@@ -632,7 +632,7 @@
 
 .cloud-eyebrow {
   margin: 0 0 6px;
-  color: #a8afff !important;
+  color: var(--cv-tint,#a8afff) !important;
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.12em;
@@ -701,7 +701,7 @@
 }
 
 .cloud-breadcrumbs button[aria-current='page'] {
-  color: #dfe2ff;
+  color: var(--cv-tint,#dfe2ff);
   font-weight: 600;
 }
 
@@ -771,7 +771,7 @@
   height: 34px;
   border-radius: var(--ds-radius-md);
   background: var(--ds-color-accent-soft);
-  color: #c6cbff;
+  color: var(--cv-tint,#c6cbff);
 }
 
 .cloud-stat > span:nth-child(2) {
@@ -905,7 +905,7 @@
   border: 1px solid var(--ds-color-border-soft);
   border-radius: var(--ds-radius-md);
   background: var(--ds-color-surface-raised);
-  color: #b9beff;
+  color: var(--cv-tint,#b9beff);
 }
 
 .cloud-row .cloud-thumbnail {
@@ -920,10 +920,48 @@
   display: block;
 }
 
+.cloud-row .cloud-thumbnail-badge {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  padding: 2px;
+  border-radius: var(--ds-radius-md);
+  background: rgba(8, 10, 24, 0.74);
+  color: #fff;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  text-align: center;
+  overflow: hidden;
+}
+
+.cloud-workspace .vault-dashboard-list-item > .vault-dashboard-thumb,
+.cloud-workspace .vault-dashboard-list-item > .vault-dashboard-thumb-badge {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  margin-bottom: auto;
+  object-fit: cover;
+  border-radius: 6px;
+}
+
+.cloud-workspace .vault-dashboard-thumb-badge {
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.18);
+  color: #fff;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
 .cloud-row .cloud-folder-icon {
   border-color: var(--ds-color-accent-border);
   background: var(--ds-color-accent-soft);
-  color: #cdd1ff;
+  color: var(--cv-tint,#cdd1ff);
 }
 
 .cloud-row-copy {
@@ -956,7 +994,7 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  color: #aeb4ff;
+  color: var(--cv-tint,#aeb4ff);
   font-size: var(--ds-text-xs);
   font-weight: 560;
 }
@@ -969,18 +1007,41 @@
 }
 
 .cloud-row-select {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  z-index: 2;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  flex: none;
-  width: 44px;
-  min-height: 44px;
+  width: 24px;
+  height: 24px;
+  background: var(--ds-color-surface-raised);
+  border: 1px solid var(--ds-color-border-soft);
+  border-radius: var(--ds-radius-sm);
+  cursor: pointer;
+  transition: background-color var(--ds-duration-base) var(--ds-ease-standard),
+    border-color var(--ds-duration-base) var(--ds-ease-standard);
 }
 
 .cloud-row-select input {
-  width: 44px;
-  height: 44px;
+  width: 24px;
+  height: 24px;
+  margin: 0;
   cursor: pointer;
+  accent-color: var(--ds-color-accent);
+}
+
+.cloud-row-select input:checked {
+  background: var(--ds-color-accent);
+  border-color: var(--ds-color-accent);
+}
+
+.cloud-row-icon-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: flex-start;
+  flex: none;
 }
 
 .cloud-selection-bar {
@@ -1044,7 +1105,7 @@
 .cloud-icon-action:hover:not(:disabled) {
   border-color: var(--ds-color-accent-border);
   background: var(--ds-color-accent-soft);
-  color: #e2e5ff;
+  color: var(--cv-tint,#e2e5ff);
 }
 
 .cloud-icon-action.danger {
@@ -1078,7 +1139,7 @@
 }
 
 .cloud-empty svg {
-  color: #aab0ff;
+  color: var(--cv-tint,#aab0ff);
 }
 
 .cloud-empty strong {
@@ -1204,7 +1265,7 @@
 
 .cloud-panel-heading > svg {
   flex: none;
-  color: #a9afff;
+  color: var(--cv-tint,#a9afff);
 }
 
 .cloud-account-summary {
@@ -1385,15 +1446,16 @@
   }
 
   .cloud-topbar {
-    flex-wrap: wrap;
-    gap: 10px;
-    min-height: 0;
-    padding: 10px 16px;
+    position: static;
+    flex-wrap: nowrap;
+    gap: 8px;
+    min-height: 56px;
+    padding: 8px 12px;
   }
 
   .cloud-mobile-brand {
     display: flex;
-    flex: 1;
+    flex: 0 0 auto;
     align-items: center;
     gap: 9px;
     min-width: 0;
@@ -1409,18 +1471,21 @@
   }
 
   .cloud-topbar .cloud-search {
-    order: 3;
-    flex: 1 0 100%;
+    order: 2;
+    flex: 1 1 160px;
+    min-width: 0;
     max-width: none;
   }
 
   .cloud-topbar-actions {
-    gap: 6px;
+    gap: 4px;
+    flex: 0 0 auto;
+    margin-left: 0;
   }
 
   .cloud-topbar-button {
-    width: 40px;
-    min-height: 40px;
+    width: 36px;
+    min-height: 36px;
     padding: 0;
   }
 
@@ -1481,7 +1546,7 @@
 
   .cloud-mobile-nav button.active {
     background: var(--ds-color-accent-soft);
-    color: #e3e5ff;
+    color: var(--cv-tint,#e3e5ff);
   }
 
   .cloud-mobile-nav button:focus-visible {
@@ -1522,6 +1587,14 @@
 }
 
 @media (max-width: 560px) {
+  .cloud-mobile-brand {
+    display: none;
+  }
+
+  .cloud-topbar {
+    padding: 8px 10px;
+  }
+
   .cloud-heading {
     align-items: flex-start;
     flex-direction: column;
@@ -1590,12 +1663,12 @@
     transition-duration: 0.001ms;
   }
 }
-.cloud-tag-chip { display: inline-flex; align-items: center; gap: 0.25rem; font-size: 0.68rem; padding: 0.12rem 0.45rem; border-radius: 999px; background: rgba(99,102,241,0.12); color: #a5b4fc; border: 1px solid rgba(99,102,241,0.25); cursor: pointer; margin-left: 0.25rem; white-space: nowrap; }
-.cloud-tag-chip:hover { background: rgba(99,102,241,0.2); }
+.cloud-tag-chip { display: inline-flex; align-items: center; gap: 0.25rem; font-size: 0.68rem; padding: 0.12rem 0.45rem; border-radius: 999px; background: rgba(var(--cv-tint-rgb,99,102,241),0.12); color: var(--cv-tint,#a5b4fc); border: 1px solid rgba(var(--cv-tint-rgb,99,102,241),0.25); cursor: pointer; margin-left: 0.25rem; white-space: nowrap; }
+.cloud-tag-chip:hover { background: rgba(var(--cv-tint-rgb,99,102,241),0.2); }
 .cloud-filter-chips { display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap; margin-left: 0.75rem; }
 .cloud-filter-chip { display: inline-flex; align-items: center; gap: 0.25rem; font-size: 0.72rem; padding: 0.18rem 0.5rem; border-radius: 999px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.04); color: #cbd5e1; cursor: pointer; white-space: nowrap; }
 .cloud-filter-chip:hover { background: rgba(255,255,255,0.1); }
-.cloud-filter-chip.active { background: rgba(99,102,241,0.2); border-color: #818cf8; color: #c7d2fe; }
+.cloud-filter-chip.active { background: rgba(var(--cv-tint-rgb,99,102,241),0.2); border-color: var(--cv-tint,#818cf8); color: var(--cv-tint,#c7d2fe); }
 .cloud-filter-chip-remove { color: #94a3b8; cursor: pointer; font-weight: bold; padding-left: 0.15rem; }
 .cloud-filter-chip-remove:hover { color: #ffffff; }
 .cloud-clear-tags { font-size: 0.72rem; padding: 0.18rem 0.5rem; }

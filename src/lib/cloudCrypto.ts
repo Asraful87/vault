@@ -85,6 +85,28 @@ export function decodeBase64(value: string): Uint8Array {
   return Uint8Array.from(binary, (character) => character.charCodeAt(0))
 }
 
+const RECOVERY_CREDENTIAL_TIMESTAMP = /^\d{8}-\d{6}-[0-9A-Za-z]{4}-[0-9A-Za-z]{4}$/
+
+export function decodeRecoveryCredential(value: string): Uint8Array {
+  const normalized = value.trim().replace(/\s+/g, '')
+  if (RECOVERY_CREDENTIAL_TIMESTAMP.test(normalized)) {
+    throw new Error('Recovery credential looks like a date/time stamp, not a key. Use the credential shown when the vault was created.')
+  }
+  const base64 = normalized.replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '')
+  if (!/^[A-Za-z0-9+/]+$/.test(base64) || base64.length < 43 || base64.length > 44) {
+    throw new Error('Recovery credential is invalid. Use the credential shown when the vault was created.')
+  }
+  try {
+    const bytes = decodeBase64(base64 + '='.repeat((4 - (base64.length % 4)) % 4))
+    if (bytes.byteLength !== 32) {
+      throw new Error('Recovery credential is invalid. Use the credential shown when the vault was created.')
+    }
+    return bytes
+  } catch {
+    throw new Error('Recovery credential is invalid. Use the credential shown when the vault was created.')
+  }
+}
+
 function arrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
 }
@@ -264,7 +286,7 @@ export async function recoverCloudKey(
   ownerId: string,
   config: CloudKeyConfig,
 ): Promise<{ config: CloudKeyConfig; key: CryptoKey }> {
-  const recoveryBytes = decodeBase64(recoveryCode.trim())
+  const recoveryBytes = decodeRecoveryCredential(recoveryCode)
   if (recoveryBytes.byteLength !== 32) throw new Error('Recovery credential is invalid')
   const recoveryKey = await crypto.subtle.importKey(
     'raw',

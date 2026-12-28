@@ -1,0 +1,36 @@
+/* Calm, light layer. Loads last. */
+/* Smooth scrolling: no fixed backgrounds, blur, heavy shadows or entrance motion */
+.cloud-shell, .cloud-shell.cloud-workspace { background:#0b0d1c; background-attachment:scroll; }
+.cloud-workspace, .cloud-workspace *, .cloud-workspace *::after { backdrop-filter:none !important; box-shadow:none !important; }
+.cloud-workspace .cloud-container > *, .cloud-workspace .cloud-grid .cloud-row, .cloud-workspace .cloud-empty > svg { animation:none; }
+.cloud-workspace > section { background:#0f1124; }
+.cloud-workspace .cloud-mobile-nav { background:#12142b; }
+.cloud-workspace :is(.cloud-stat,.cloud-row,.vault-dashboard-card,.xp-stage,.vh-line li):hover { transform:none; }
+.cloud-workspace .cloud-grid .cloud-row { background:var(--ds-color-surface); }
+
+/* Plain headings instead of banners */
+.cloud-workspace .cloud-page-heading, .cloud-workspace .xp > header, .cloud-workspace .vh > header { background:none; border:0; padding:4px 0; border-radius:0; }
+.cloud-workspace .cloud-page-heading::after { display:none; }
+.cloud-workspace .cloud-page-heading h1 { font-size:clamp(24px,3vw,30px); }
+.cloud-workspace .cloud-page-heading p:not(.cloud-eyebrow), .cloud-workspace .cloud-eyebrow { display:none; }
+.cloud-workspace .cloud-container { row-gap:22px; }
+
+/* Simpler dashboard and file page */
+.cloud-workspace .vault-dashboard-categories, .cloud-workspace :has(> .vault-dashboard-categories) > h2, .cloud-workspace section:has(> .vault-dashboard-categories) { display:none; }
+.cloud-workspace .cloud-container:has(.cloud-filter-chips) :has(> .cloud-stat) { display:none; }
+
+/* Advanced controls behind one toggle */
+body:not(.cv-filters) .cloud-workspace .cloud-filter-chips { display:none; }
+.cv-toggle { padding:8px 14px; border-radius:10px; border:1px solid var(--ds-color-border); background:transparent; color:var(--ds-color-text-muted); cursor:pointer; }
+body:not(.cv-more-open) .cloud-workspace nav [data-cv-extra]:not(.active) { display:none !important; }
+.cloud-workspace .cv-more { color:var(--ds-color-text-muted); background:transparent; border:0; cursor:pointer; }
+
+/* Row actions appear when wanted; always visible on touch */
+@media (hover:hover) {
+  .cloud-workspace .cloud-row :is(button:has(.lucide-tag),button:has(.lucide-pin),button:has(.lucide-star),button:has(.lucide-archive),button:has(.lucide-trash-2),button:has(.lucide-download),button:has(.lucide-eye)) { opacity:0; }
+  .cloud-workspace .cloud-row:is(:hover,:focus-within) button { opacity:1; }
+}
+
+/* Expiry date and reminder controls: the status label stays, editing is on demand */
+body:not(.cv-filters) .cloud-workspace .cloud-row:not(:hover, :focus-within) .cloud-row-copy > span:has(.cloud-expiry-date) { display:none !important; }
+@media (hover:none) { body:not(.cv-filters) .cloud-workspace .cloud-row-copy > span:has(.cloud-expiry-date) { display:none !important; } }

@@ -1,5 +1,5 @@
 import { decryptAesGcm, randomBytes } from './crypto.ts'
-import { bytesToArrayBuffer, decodeBase64 } from './cloudCrypto.ts'
+import { bytesToArrayBuffer, decodeRecoveryCredential } from './cloudCrypto.ts'
 import type { CloudApiItem } from './cloudApi.ts'
 
 const MAGIC = new Uint8Array([65, 86, 67, 76, 79, 85, 68, 49])
@@ -80,7 +80,7 @@ export async function readCloudBackupManifest(
   if (encryptedLength < 16 || encryptedLength > MAX_MANIFEST_BYTES + 16 || HEADER_SIZE + encryptedLength > file.size) {
     throw new Error('Cloud backup manifest length is invalid')
   }
-  const recoveryBytes = decodeBase64(recoveryCode.trim())
+  const recoveryBytes = decodeRecoveryCredential(recoveryCode)
   if (recoveryBytes.byteLength !== 32) throw new Error('Backup recovery credential is invalid')
   const backupKey = await crypto.subtle.importKey('raw', bytesToArrayBuffer(recoveryBytes), { name: 'AES-GCM' }, false, ['decrypt'])
   recoveryBytes.fill(0)

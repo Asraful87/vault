@@ -9,6 +9,7 @@ import {
   bytesToArrayBuffer,
   createCloudKey,
   decryptCloudMetadata,
+  decodeRecoveryCredential,
   encodeBase64,
   encryptCloudMetadata,
   recoverCloudKey,
@@ -61,6 +62,20 @@ test('cloud key password change and recovery preserve encrypted metadata', async
     metadata,
   )
   await assert.rejects(() => recoverCloudKey('invalid', 'new password 97!', ownerId, created.config))
+  await assert.rejects(
+    () => recoverCloudKey('20261228-091638-ABCD-EFGH', 'new password 97!', ownerId, created.config),
+    /date\/time stamp/i,
+  )
+})
+
+test('recovery credential parser accepts padded and URL-safe keys but rejects timestamps', () => {
+  const credential = encodeBase64(randomBytes(32))
+  const bytes = decodeRecoveryCredential(credential)
+  assert.equal(bytes.byteLength, 32)
+  const urlSafe = credential.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  assert.deepEqual(decodeRecoveryCredential(urlSafe), bytes)
+  assert.throws(() => decodeRecoveryCredential('20261228-091638-ABCD-EFGH'), /date\/time stamp/i)
+  assert.throws(() => decodeRecoveryCredential('not-a-key'), /Recovery credential is invalid/i)
 })
 
 test('encrypted cloud backup manifest recovers the VMK only with its separate credential', async () => {
@@ -79,6 +94,10 @@ test('encrypted cloud backup manifest recovers the VMK only with its separate cr
   }, backupKey, ownerId)
   const backupFile = new File([header, ciphertext], 'vault.avcloud')
   const parsed = await readCloudBackupManifest(backupFile, backupCode, ownerId)
+  await assert.rejects(
+    () => readCloudBackupManifest(backupFile, '20261228-091638-ABCD-EFGH', ownerId),
+    /date\/time stamp/i,
+  )
   const vmk = await recoverVmkFromBackup(parsed.backupKey, ownerId, parsed.manifest.wrappedVmk, parsed.manifest.vmkIv)
   const restored = await crypto.subtle.importKey('raw', bytesToArrayBuffer(vmk), { name: 'AES-GCM' }, false, ['decrypt'])
   const metadata: CloudMetadata = { kind: 'folder', name: 'Recovered', modified: '2026-12-21T00:00:00.000Z' }
@@ -94,13 +113,15 @@ test('encrypted cloud backup manifest recovers the VMK only with its separate cr
 
 interface DatabaseRow extends Record<string, unknown> {}
 
-function createWorkerHarness() {
+function createWorkerHarness(missingSelectColumns: string[] = []) {
   const tables = new Map<string, DatabaseRow[]>([
     ['cloud_vault_items', []],
     ['cloud_vault_chunks', []],
     ['cloud_vault_config', []],
+    ['cloud_vault_favorites', []],
   ])
   const objects = new Map<string, ArrayBuffer>()
+  const requests: string[] = []
   let authenticatedUserId = ownerId
   let databaseRequests = 0
   let authRequests = 0
@@ -117,14 +138,33 @@ function createWorkerHarness() {
     const table = url.pathname.split('/rest/v1/')[1]
     const rows = tables.get(table)
     if (!rows) return new Response('missing table', { status: 404 })
+    const method = init?.method ?? 'GET'
+    requests.push(`${method} ${url.pathname}${url.search}`)
+    const select = url.searchParams.get('select')
+    const missing = missingSelectColumns.find((column) => select?.split(',').includes(column))
+    if (method === 'GET' && missing) {
+      return Response.json({
+        code: '42703',
+        message: `column ${missing} does not exist`,
+        details: null,
+        hint: null,
+      }, { status: 400 })
+    }
     const matches = (row: DatabaseRow) => Array.from(url.searchParams.entries()).every(([key, value]) => {
       if (key === 'select' || key === 'order') return true
+      if (value.startsWith('in.(') && value.endsWith(')')) {
+        const ids = value.slice(4, -1).split(',').map((part) => part.includes('.eq.') ? part.slice(part.indexOf('.eq.') + 4) : part.replace(/^eq\./, ''))
+        return ids.includes(String(row[key]))
+      }
       if (value.startsWith('eq.')) return String(row[key]) === value.slice(3)
       if (value === 'is.null') return row[key] === null || row[key] === undefined
       return true
     })
-    const method = init?.method ?? 'GET'
-    if (method === 'GET') return Response.json(rows.filter(matches))
+    const project = (row: DatabaseRow) => {
+      if (!select) return row
+      return Object.fromEntries(select.split(',').map((column) => [column, row[column] ?? null]))
+    }
+    if (method === 'GET') return Response.json(rows.filter(matches).map(project))
     if (method === 'POST') {
       const body = JSON.parse(String(init?.body)) as DatabaseRow
       if (table === 'cloud_vault_items' && rows.some((row) => row.id === body.id)
@@ -187,6 +227,7 @@ function createWorkerHarness() {
     env,
     tables,
     objects,
+    requests,
     setUser(id: string) { authenticatedUserId = id },
     failNextItemDelete() { failNextItemDelete = true },
     get databaseRequests() { return databaseRequests },
@@ -493,6 +534,165 @@ test('cloud Worker keeps failed file deletions retryable after R2 objects were r
     assert.equal(harness.tables.get('cloud_vault_items')?.length, 0)
     assert.equal(harness.tables.get('cloud_vault_chunks')?.length, 0)
     assert.equal(harness.objects.size, 0)
+  } finally {
+    harness.restoreFetch()
+  }
+})
+
+test('cloud Worker falls back to stable projections when optional item columns are missing', async () => {
+  const harness = createWorkerHarness(['updated_at'])
+  try {
+    const metadata = btoa('encrypted folder metadata')
+    const metadataIv = btoa(String.fromCharCode(...new Uint8Array(12)))
+    assert.equal((await harness.request('/items', 'POST', JSON.stringify({
+      id: folderId,
+      item_kind: 'folder',
+      parent_id: null,
+      encrypted_metadata: metadata,
+      metadata_iv: metadataIv,
+    }), 'application/json')).status, 201)
+    assert.equal((await harness.request('/uploads', 'POST', JSON.stringify({
+      id: itemId,
+      item_kind: 'file',
+      parent_id: folderId,
+      chunk_count: 1,
+      chunk_size: 4 * 1024 * 1024,
+      data_length: 1,
+      encrypted_metadata: metadata,
+      metadata_iv: metadataIv,
+    }), 'application/json')).status, 201)
+    assert.equal((await harness.request(`/uploads/${itemId}/chunks/0`, 'PUT', new Uint8Array(17))).status, 201)
+    assert.equal((await harness.request(`/uploads/${itemId}/complete`, 'POST', '{}', 'application/json')).status, 204)
+
+    const list = await harness.request('/items')
+    assert.equal(list.status, 200)
+    const records = await list.json() as Array<Record<string, unknown>>
+    assert.deepEqual(records.map((record) => record.id).sort(), [itemId, folderId])
+    assert.equal(records.some((record) => 'updated_at' in record), false)
+
+    assert.deepEqual(await (await harness.request('/items/unindexed')).json(), [])
+
+    assert.equal((await harness.request(`/items/${itemId}/favorite`, 'POST', '{}', 'application/json')).status, 201)
+    const favorites = await harness.request('/items/favorites')
+    assert.equal(favorites.status, 200)
+    const favoriteRecords = await favorites.json() as Array<Record<string, unknown>>
+    assert.deepEqual(favoriteRecords.map((record) => record.id), [itemId])
+    assert.equal('updated_at' in (favoriteRecords[0] ?? {}), false)
+
+    assert.equal((await harness.request(`/items/${itemId}/trash`, 'POST', '{}', 'application/json')).status, 204)
+    const trash = await harness.request('/items/trash')
+    assert.equal(trash.status, 200)
+    const trashRecords = await trash.json() as Array<Record<string, unknown>>
+    assert.deepEqual(trashRecords.map((record) => record.id), [itemId])
+    assert.equal(trashRecords.some((record) => 'updated_at' in record), false)
+  } finally {
+    harness.restoreFetch()
+  }
+})
+
+test('cloud Worker handles missing parent_indexed for unindexed queries and reports unresolved schema errors', async () => {
+  const harness = createWorkerHarness(['parent_indexed', 'updated_at'])
+  try {
+    harness.tables.get('cloud_vault_items')?.push({
+      id: folderId,
+      owner_id: ownerId,
+      item_kind: 'folder',
+      parent_id: null,
+      encrypted_metadata: 'metadata',
+      metadata_iv: 'iv',
+      status: 'complete',
+      chunk_count: 0,
+      chunk_size: 0,
+      data_length: 0,
+    })
+    const unindexed = await harness.request('/items/unindexed')
+    assert.equal(unindexed.status, 200)
+    assert.deepEqual((await unindexed.json() as Array<{ id: string }>).map((item) => item.id), [folderId])
+
+    const list = await harness.request('/items')
+    assert.equal(list.status, 200)
+    assert.deepEqual((await list.json() as Array<{ id: string }>).map((item) => item.id), [folderId])
+  } finally {
+    harness.restoreFetch()
+  }
+
+  const failing = createWorkerHarness(['encrypted_metadata'])
+  try {
+    const response = await failing.request('/items')
+    assert.equal(response.status, 400)
+    const body = await response.text()
+    assert.match(body, /Cloud database operation failed \(400\)/)
+    assert.match(body, /column encrypted_metadata does not exist/)
+  } finally {
+    failing.restoreFetch()
+  }
+})
+
+test('cloud Worker falls back to core config columns when pending password-change columns are missing', async () => {
+  const harness = createWorkerHarness(['pending_kdf_salt', 'pending_wrapped_vmk', 'pending_wrap_iv', 'pending_kdf_iterations'])
+  try {
+    harness.tables.get('cloud_vault_config')?.push({
+      owner_id: ownerId,
+      format_version: 1,
+      kdf_salt: 'salt',
+      wrapped_vmk: 'wrapped',
+      wrap_iv: 'iv',
+      kdf_iterations: 100000,
+      recovery_wrapped_vmk: 'recovery',
+      recovery_iv: 'recovery-iv',
+    })
+    const response = await harness.request('/config')
+    assert.equal(response.status, 200)
+    const config = await response.json() as Record<string, unknown>
+    assert.equal(config.wrapped_vmk, 'wrapped')
+    assert.equal(config.pending_wrapped_vmk, undefined)
+  } finally {
+    harness.restoreFetch()
+  }
+})
+
+test('cloud Worker favorites and bulk operations send plain UUIDs in in. filters', async () => {
+  const harness = createWorkerHarness()
+  try {
+    const metadata = btoa('encrypted metadata')
+    const metadataIv = btoa(String.fromCharCode(...new Uint8Array(12)))
+    assert.equal((await harness.request('/uploads', 'POST', JSON.stringify({
+      id: itemId,
+      item_kind: 'file',
+      parent_id: null,
+      chunk_count: 1,
+      chunk_size: 4 * 1024 * 1024,
+      data_length: 1,
+      encrypted_metadata: metadata,
+      metadata_iv: metadataIv,
+    }), 'application/json')).status, 201)
+    assert.equal((await harness.request(`/uploads/${itemId}/chunks/0`, 'PUT', new Uint8Array(17))).status, 201)
+    assert.equal((await harness.request(`/uploads/${itemId}/complete`, 'POST', '{}', 'application/json')).status, 204)
+    assert.equal((await harness.request(`/items/${itemId}/favorite`, 'POST', '{}', 'application/json')).status, 201)
+
+    const favorites = await harness.request('/items/favorites')
+    assert.equal(favorites.status, 200)
+    assert.deepEqual((await favorites.json() as Array<{ id: string }>).map((item) => item.id), [itemId])
+
+    const favoritesQuery = harness.requests.find((request) =>
+      request.startsWith('GET ') && request.includes('/rest/v1/cloud_vault_items?') && request.includes('id=in.'))
+    assert.ok(favoritesQuery)
+    assert.match(favoritesQuery, new RegExp(`id=in\\.\\(${itemId}\\)`))
+    assert.doesNotMatch(favoritesQuery, /id\.eq\./)
+
+    assert.equal((await harness.request(`/items/${itemId}/trash`, 'POST', '{}', 'application/json')).status, 204)
+
+    const trashPatch = harness.requests.find((request) =>
+      request.startsWith('PATCH ') && request.includes('/rest/v1/cloud_vault_items?') && request.includes('id=in.'))
+    assert.ok(trashPatch)
+    assert.match(trashPatch, new RegExp(`id=in\\.\\(${itemId}\\)`))
+    assert.doesNotMatch(trashPatch, /id\.eq\./)
+
+    const favoriteDelete = harness.requests.find((request) =>
+      request.startsWith('DELETE ') && request.includes('/rest/v1/cloud_vault_favorites?') && request.includes('item_id=in.'))
+    assert.ok(favoriteDelete)
+    assert.match(favoriteDelete, new RegExp(`item_id=in\\.\\(${itemId}\\)`))
+    assert.doesNotMatch(favoriteDelete, /id\.eq\./)
   } finally {
     harness.restoreFetch()
   }

@@ -1,0 +1,33 @@
+/* No expiry editor under files: dates are managed on the Expiry screen. The status label stays. */
+.cloud-workspace .cloud-row-copy > .cloud-expiry-date, .cloud-workspace .cloud-row-copy > span:has(input[type="checkbox"]) { display:none !important; }
+.cloud-workspace .cloud-row { cursor:pointer; }
+.cloud-workspace .cloud-row:focus-visible { outline:2px solid var(--ds-color-accent); outline-offset:-2px; }
+.cloud-workspace .cloud-row-icon { position:relative; }
+.cloud-workspace .cloud-row-icon[data-ext]:not(:has(img))::after { content:attr(data-ext); position:absolute; bottom:-5px; left:50%; translate:-50% 0; padding:1px 5px; border-radius:5px; background:var(--type); color:#0b0d1c; font-size:9px; font-weight:800; line-height:1.4; }
+.cloud-workspace .cloud-thumbnail { width:100%; height:100%; object-fit:cover; }
+.cloud-workspace .cloud-breadcrumbs { display:flex; flex-wrap:wrap; align-items:center; gap:4px; padding:8px 12px; border-radius:12px; border:1px solid var(--ds-color-border); background:var(--ds-color-surface); }
+
+/* List: compact, aligned rows */
+.cloud-workspace .cloud-list-table .cloud-row { min-height:60px; padding-block:8px; }
+.cloud-workspace .cloud-list-table .cloud-row:hover { transform:none; }
+
+/* Grid: folders look like folders, files get a preview area */
+.cloud-workspace .cloud-grid { grid-template-columns:repeat(auto-fill,minmax(178px,1fr)); gap:14px; align-items:stretch; }
+.cloud-workspace .cloud-grid .cloud-row { display:flex; flex-direction:column; align-items:stretch; gap:8px; padding:10px; border-radius:16px; min-width:0; }
+.cloud-workspace .cloud-grid .cloud-row-icon-wrap { width:100%; height:112px; }
+.cloud-workspace .cloud-grid .cloud-row-icon { width:100%; height:100%; display:grid; place-items:center; overflow:hidden; border-radius:12px; }
+.cloud-workspace .cloud-grid .cloud-row-icon > svg { width:46px; height:46px; }
+.cloud-workspace .cloud-grid .cloud-row-icon[data-ext]::after { bottom:8px; }
+.cloud-workspace .cloud-grid .cloud-row-copy { min-width:0; overflow-wrap:anywhere; text-align:left; }
+.cloud-workspace .cloud-grid .cloud-folder-row { margin-top:10px; border-top-left-radius:0; background:linear-gradient(170deg,#3b3048,#1a1b36 70%); }
+.cloud-workspace .cloud-grid .cloud-folder-row::before { height:10px; background:#d79f4c; opacity:1; }
+.cloud-workspace .cloud-grid .cloud-folder-row .cloud-row-icon { background:linear-gradient(165deg,#f8c86b,#d8953d); color:#4a2d07; border-radius:6px 12px 12px; height:96px; margin-top:16px; }
+.cloud-workspace .cloud-grid .cloud-folder-row .cloud-row-icon svg { color:#4a2d07; }
+.cloud-workspace .cloud-grid .cloud-folder-open { align-self:flex-start; }
+@media (max-width:720px) {
+  .cloud-workspace .cloud-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+  .cloud-workspace .cloud-grid .cloud-row-icon-wrap { height:86px; }
+  .cloud-workspace .cloud-grid .cloud-folder-row .cloud-row-icon { height:70px; }
+}
+/* Sticky top bar must be solid, or content shows through it while scrolling */
+.cloud-shell.cloud-workspace header { background:#0f1124; }
