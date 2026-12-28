@@ -378,6 +378,13 @@ function App() {
     setToast(null)
     setPassword('')
     setConfirmPassword('')
+    setAvatarFile(null)
+    setShowAvatarEditor(false)
+    setAvatarLoading(false)
+    setUploadProgress(null)
+    setDownloadProgress(null)
+    setShowMobileMore(false)
+    setDragging(false)
     setActiveSection('Overview')
     setShowCreateFolder(false)
     setFolderName('')
@@ -729,7 +736,7 @@ function App() {
       setSecuritySettings(settings)
       setVaultInitialized(true)
       setLocked(false)
-      setActiveFolderId(null)
+setActiveFolderId(null)
       setActiveSection('Overview')
       setPassword('')
       setConfirmPassword('')
@@ -1903,6 +1910,12 @@ function App() {
       setTrashedDocuments(nextTrash)
       setFolders(nextFolders)
       setLocked(false)
+      setActiveSection('Overview')
+      setActiveFolderId(null)
+      setLocalTagFilter(new Set())
+      setLocalPinFilter(null)
+      setLocalStarredFilter(null)
+      setLocalExpiryFilter(null)
       setShowRestore(false)
       setBackupFile(null)
       setRestoreCode('')
@@ -2182,9 +2195,9 @@ function App() {
         <label className="field-label" htmlFor="recovery-code">Recovery key</label>
         <input id="recovery-code" className="dialog-input" value={restoreCode} onChange={(event) => setRestoreCode(event.target.value)} autoComplete="off" spellCheck={false} required />
         <label className="field-label dialog-label" htmlFor="restore-password">New master password</label>
-        <input id="restore-password" className="dialog-input" type="password" value={restorePassword} onChange={(event) => setRestorePassword(event.target.value)} autoComplete="new-password" minLength={12} required />
+        <input id="restore-password" className="dialog-input" type="password" value={restorePassword} onChange={(event) => setRestorePassword(event.target.value)} autoComplete="off" minLength={12} required />
         <label className="field-label dialog-label" htmlFor="restore-password-confirm">Confirm new password</label>
-        <input id="restore-password-confirm" className="dialog-input" type="password" value={restorePasswordConfirm} onChange={(event) => setRestorePasswordConfirm(event.target.value)} autoComplete="new-password" minLength={12} required />
+        <input id="restore-password-confirm" className="dialog-input" type="password" value={restorePasswordConfirm} onChange={(event) => setRestorePasswordConfirm(event.target.value)} autoComplete="off" minLength={12} required />
         {vaultInitialized && <label className="confirm-replacement"><input type="checkbox" checked={confirmRestoreReplacement} onChange={(event) => setConfirmRestoreReplacement(event.target.checked)} /><span>I understand this will replace the current browser vault.</span></label>}
         {error && <p className="auth-error" role="alert">{error}</p>}
         <div className="dialog-actions">
@@ -2201,7 +2214,7 @@ function App() {
     return (
       <main className="auth-shell">
         <div className="auth-frame">
-          <header className="auth-brand"><span className="brand-mark"><LockKeyhole size={20} /></span><span>Ashraful Vault</span></header>
+          <header className="auth-brand"><img className="brand-mark brand-logo" src="/logo-neon.png" alt="" width={40} height={40} /><span>Ashraful Vault</span></header>
           <section className="auth-card" aria-labelledby="auth-title">
             <div className="auth-card-heading">
               <span className="auth-kicker"><Shield size={14} /> PRIVATE BY DESIGN</span>
@@ -2212,16 +2225,17 @@ function App() {
             <form onSubmit={unlock}>
               <label className="field-label" htmlFor="vault-password">{vaultInitialized ? 'Master password' : 'Create a master password'}</label>
               <div className="password-wrap">
-                <input id="vault-password" type={passwordVisible ? 'text' : 'password'} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={vaultInitialized ? 'current-password' : 'new-password'} autoFocus minLength={vaultInitialized ? undefined : 12} placeholder={vaultInitialized ? 'Enter your master password' : 'At least 12 characters'} required disabled={unlocking || vaultInitialized === null} />
+                <input id="vault-password" type={passwordVisible ? 'text' : 'password'} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="off" autoFocus minLength={vaultInitialized ? undefined : 12} placeholder={vaultInitialized ? 'Enter your master password' : 'At least 12 characters'} required disabled={unlocking || vaultInitialized === null} />
                 <button className="password-toggle" type="button" onClick={() => setPasswordVisible((visible) => !visible)} aria-label={passwordVisible ? 'Hide password' : 'Show password'} title={passwordVisible ? 'Hide password' : 'Show password'}>{passwordVisible ? <EyeOff size={17} /> : <Eye size={17} />}</button>
               </div>
+              <p className="password-hint"><KeyRound size={14} /> Your browser may offer to save this password. Ashraful Vault never stores it.</p>
               {!vaultInitialized && <>
                 {password && (() => {
                   const score = [password.length >= 12, password.length >= 16, /[a-z]/.test(password) && /[A-Z]/.test(password), /[^a-zA-Z]/.test(password)].filter(Boolean).length
                   return <div aria-live="polite"><div className="strength" aria-hidden="true">{[1, 2, 3, 4].map((n) => <i key={n} className={n <= score ? 'on' : ''} />)}</div><span className="strength-label">Strength estimate: {['Weak', 'Weak', 'Fair', 'Good', 'Strong'][score]}</span></div>
                 })()}
                 <label className="field-label confirm-label" htmlFor="confirm-password">Confirm master password</label>
-                <input className="confirm-input" id="confirm-password" type={passwordVisible ? 'text' : 'password'} value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} autoComplete="new-password" placeholder="Enter it again" minLength={12} required disabled={unlocking} />
+                <input className="confirm-input" id="confirm-password" type={passwordVisible ? 'text' : 'password'} value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} autoComplete="off" placeholder="Enter it again" minLength={12} required disabled={unlocking} />
                 <p className="password-hint"><KeyRound size={14} /> Use at least 12 characters. Your password is not recoverable by us.</p>
               </>}
               <button className="primary-button" type="submit" disabled={unlocking || vaultInitialized === null}>
@@ -2280,7 +2294,7 @@ function App() {
           event.preventDefault()
           navigate('Overview')
         }}>
-          <span className="vault-mark"><LockKeyhole size={18} /></span>
+          <img className="vault-mark brand-logo" src="/logo-neon.png" alt="" width={40} height={40} />
           <span className="brand-copy"><strong>Ashraful Vault</strong><small>PERSONAL VAULT</small></span>
         </a>
         <div className="sidebar-label">WORKSPACE</div>
@@ -2327,10 +2341,10 @@ function App() {
         </div>
         <div className="profile-row">
           <Avatar name="Personal vault" objectUrl={avatarUrl} size={34} />
-          <span className="profile-copy">
+<div className="profile-copy">
             <strong>Personal vault</strong>
-            <small>{avatarLoading ? 'Loading pictureâ€¦' : avatarUrl ? 'Profile picture set' : 'Private to this browser'}</small>
-          </span>
+            <small>{avatarLoading ? 'Loading…' : avatarUrl ? null : 'Private to this browser'}</small>
+          </div>
           <div className="profile-actions">
             <button className="profile-action" type="button" onClick={() => avatarInputRef.current?.click()} aria-label="Change profile picture" title="Change profile picture"><Pencil size={14} /></button>
             <button className="profile-action" type="button" onClick={() => void removeAvatar()} aria-label="Remove profile picture" title="Remove profile picture" disabled={!avatarUrl}><Trash2 size={14} /></button>
@@ -2351,7 +2365,7 @@ function App() {
         }}>
         {dragging && <div className="drop-overlay"><Upload size={28} /><strong>Drop files to encrypt and upload</strong></div>}
         <header className="topbar">
-          <div className="mobile-brand"><span className="vault-mark"><LockKeyhole size={17} /></span><strong>Ashraful Vault</strong></div>
+          <div className="mobile-brand"><img className="vault-mark brand-logo" src="/logo-neon.png" alt="" width={40} height={40} /><strong>Ashraful Vault</strong></div>
           <label className="search">
             <Search size={17} aria-hidden="true" />
             <input
@@ -2723,12 +2737,12 @@ function App() {
             <h2 id="change-password-title">Change master password</h2>
             <p className="dialog-copy">Your files and metadata will be re-encrypted with a new key. A failed change leaves the original vault intact; recovery backups remain independent.</p>
             <label className="field-label" htmlFor="current-master-password">Current master password</label>
-            <input id="current-master-password" className="dialog-input" type="password" autoComplete="current-password" value={currentMasterPassword} onChange={(event) => setCurrentMasterPassword(event.target.value)} required />
+            <input id="current-master-password" className="dialog-input" type="password" autoComplete="off" value={currentMasterPassword} onChange={(event) => setCurrentMasterPassword(event.target.value)} required />
             <label className="field-label dialog-label" htmlFor="new-master-password">New master password</label>
-            <input id="new-master-password" className="dialog-input" type="password" autoComplete="new-password" minLength={12} value={newMasterPassword} onChange={(event) => setNewMasterPassword(event.target.value)} required />
+            <input id="new-master-password" className="dialog-input" type="password" autoComplete="off" minLength={12} value={newMasterPassword} onChange={(event) => setNewMasterPassword(event.target.value)} required />
             <p className="password-hint"><KeyRound size={14} /> At least 12 characters.</p>
             <label className="field-label dialog-label" htmlFor="confirm-master-password">Confirm new password</label>
-            <input id="confirm-master-password" className="dialog-input" type="password" autoComplete="new-password" minLength={12} value={newMasterPasswordConfirm} onChange={(event) => setNewMasterPasswordConfirm(event.target.value)} required />
+            <input id="confirm-master-password" className="dialog-input" type="password" autoComplete="off" minLength={12} value={newMasterPasswordConfirm} onChange={(event) => setNewMasterPasswordConfirm(event.target.value)} required />
             {error && <p className="auth-error" role="alert">{error}</p>}
             <div className="dialog-actions"><button type="button" className="button-secondary" onClick={() => setShowChangePassword(false)} disabled={changingPassword}>Cancel</button><button type="submit" className="button-primary" disabled={changingPassword}>{changingPassword ? 'Re-encryptingâ€¦' : 'Change password'}</button></div>
           </form>

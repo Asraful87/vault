@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Ashraful Vault">
+  <defs>
+    <linearGradient id="logo-background" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7c6cff"/>
+      <stop offset="0.55" stop-color="#4f6bff"/>
+      <stop offset="1" stop-color="#2ee6c9"/>
+    </linearGradient>
+    <linearGradient id="logo-stroke" x1="18" y1="20" x2="46" y2="44" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#d9e2ff"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#logo-background)"/>
+  <path d="M20 45V25l12-9 12 9v20" fill="none" stroke="url(#logo-stroke)" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round"/>
+  <path d="M20 35h24" fill="none" stroke="#ffffff" strokeWidth="4" strokeLinecap="round"/>
+  <circle cx="32" cy="29" r="2.8" fill="#0b1020"/>
+  <path d="M32 32v7" fill="none" stroke="#0b1020" strokeWidth="4" strokeLinecap="round"/>
+  <circle cx="49" cy="16" r="3.5" fill="#2ee6c9"/>
+</svg>

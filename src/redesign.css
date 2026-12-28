@@ -17,7 +17,7 @@ button:disabled{opacity:.55;cursor:not-allowed}
 .file-row.selected,.file-card.selected{background:var(--accent-soft)}
 .auth-shell{background:radial-gradient(circle at 50% -20%,#232858 0,var(--page) 55%)}
 .auth-card{background:var(--surface);border:1px solid var(--border);border-radius:20px;box-shadow:var(--shadow);animation:rise .3s var(--ease)}
-.auth-brand .brand-mark{width:44px;height:44px;border-radius:14px;background:var(--accent);color:#fff;box-shadow:0 0 0 6px var(--accent-soft)}
+.auth-brand .brand-mark{width:40px;height:40px;border-radius:14px;background:var(--accent);color:#fff;box-shadow:0 0 0 6px var(--accent-soft)}
 .strength{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin:10px 0 4px}
 .strength i{height:4px;border-radius:4px;background:var(--border)}
 .strength i.on{background:var(--accent-hover)}

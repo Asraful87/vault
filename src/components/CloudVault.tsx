@@ -17,6 +17,7 @@ import {
   List,
   LockKeyhole,
   LogOut,
+  MoreHorizontal,
   Pencil,
   Pin,
   RefreshCw,
@@ -32,6 +33,12 @@ import {
 import { cloudBinary, CLOUD_UNAUTHORIZED_EVENT, CLOUD_LOCK_EVENT, cloudJson, createCloudConfig, fetchCloudConfig, indexCloudItemParent, listCloudFavorites, listCloudItems, listCloudTrashItems, listUnindexedCloudItems, recoverCloudConfig, renameCloudItem, restoreCloudItem, toggleCloudFavorite, trashCloudItem, type CloudApiItem } from '../lib/cloudApi'
 import { createCloudSavedSearch, deleteCloudSavedSearch, isSavedSearchMetadata, loadCloudSavedSearches, type CloudSavedSearch, updateCloudSavedSearch } from '../lib/cloudSavedSearches'
 import { requestOwnerPasswordReset, reduceAuthEvent, signInWithOwner, type AuthSessionState, type CloudAuthClient } from '../lib/cloudAuth'
+import {
+  clearLegacyCloudAuthStorage,
+  createCloudAuthController,
+  readRememberPreference,
+  CLOUD_AUTH_STORAGE_KEY,
+} from '../lib/cloudNoStoreAuth'
 import { readEncryptedBackup } from '../lib/backup'
 import {
   CLOUD_CHUNK_SIZE,
@@ -275,14 +282,23 @@ function cloudFolderArchiveItems(
 const DEMO = import.meta.env.DEV && new URLSearchParams(window.location.search).has('demo')
 
 export function CloudVault({ onBack }: { onBack: () => void }) {
+const [authStorage] = useState(() => createCloudAuthController())
+  const [rememberSession, setRememberSession] = useState(readRememberPreference())
+  const cloudAuthStorage = authStorage.storage
   const [client] = useState<SupabaseClient | null>(() => {
     const url = import.meta.env.VITE_SUPABASE_URL
     const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY
-    return url && key
-      ? createClient(url, key, {
-        auth: { autoRefreshToken: true, detectSessionInUrl: true, persistSession: false },
-      })
-      : null
+    if (!url || !key) return null
+    clearLegacyCloudAuthStorage(url)
+    return createClient(url, key, {
+      auth: {
+        autoRefreshToken: true,
+        detectSessionInUrl: false,
+        persistSession: true,
+        storage: cloudAuthStorage,
+        storageKey: CLOUD_AUTH_STORAGE_KEY,
+      },
+    })
   })
   const authClient = client ? (client.auth as unknown as CloudAuthClient) : null
   const [session, setSession] = useState<Session | null>(null)
@@ -311,17 +327,13 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
   const cloudAvatarInputRef = useRef<HTMLInputElement>(null)
   const cloudUploadInputRef = useRef<HTMLInputElement>(null)
   const [cloudSection, setCloudSection] = useState<'dashboard' | 'files' | 'security' | 'backup' | 'import' | 'favorites' | 'trash' | 'duplicates' | 'expiry' | 'versions'>('dashboard')
+  const [cloudActionId, setCloudActionId] = useState<string | null>(null)
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null)
   const [folderName, setFolderName] = useState('')
   const [showFolderForm, setShowFolderForm] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [viewMode, setViewMode] = useState<'list' | 'grid'>('list')
-  const [sortBy, setSortBy] = useState<'modified' | 'name' | 'size'>(() => {
-    try {
-      const saved = localStorage.getItem('cloud-sort')
-      return saved === 'name' || saved === 'size' ? saved : 'modified'
-    } catch { return 'modified' }
-  })
+  const [sortBy, setSortBy] = useState<'modified' | 'name' | 'size'>('modified')
   const [cloudPinFilter, setCloudPinFilter] = useState<boolean | null>(null)
   const [cloudTagFilter, setCloudTagFilter] = useState<Set<string>>(new Set())
   const [cloudExpiryFilter, setCloudExpiryFilter] = useState<string | null>(null)
@@ -376,6 +388,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
       setCloudSavedSearches(searches)
     })
   }
+
   const [contentSearchEnabled, setContentSearchEnabled] = useState(false)
   const [keywordTargetId, setKeywordTargetId] = useState<string | null>(null)
   const cloudSessionEpochRef = useRef(0)
@@ -468,6 +481,8 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
 
   const clearUnlockedState = useCallback(() => {
     if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(CLOUD_LOCK_EVENT))
+    revokeThumbnails()
+authStorage.clear()
     cloudSessionEpochRef.current += 1
     previewOpenRef.current += 1
     previewSession.close()
@@ -489,7 +504,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
     setCloudReminderState({})
     setCloudDueReminders([])
     setActiveFolderId(null)
-    setCloudSection('files')
+    setCloudSection('dashboard')
     setSearchQuery('')
     setContentSearchEnabled(false)
     setKeywordTargetId(null)
@@ -509,17 +524,35 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
     setBackupPassword('')
     setLocalVaultBackupFile(null)
     setLocalBackupRecoveryKey('')
+    setVersions([])
+    setDuplicateGroups([])
+    setDuplicatePossibleGroups([])
+    setDuplicateScanProgress(null)
+    setDuplicateScanAbort(null)
+    setCloudSavedSearches([])
+    setCloudPinFilter(null)
+    setCloudTagFilter(new Set())
+    setCloudExpiryFilter(null)
+    setTagDraft('')
+    setCloudBulkTagDraft('')
+    setCloudSearchNameDraft('')
+    setCloudEditingSearchId(null)
+    setCloudEditNameDraft('')
+    setRenameTarget(null)
+    setMoveTarget(null)
+    setShowTransferPanel(false)
     setProgress(null)
     folderZipAbortRef.current?.abort()
     folderZipAbortRef.current = null
     setFolderZip(null)
     setError('')
     setNotice('')
-  }, [previewSession])
+  }, [previewSession, revokeThumbnails, authStorage])
 
   const lockCloudVault = useCallback(() => {
     clearUnlockedState()
     setPasswordResetSession(false)
+    setRememberSession(false)
   }, [clearUnlockedState])
 
   useEffect(() => () => {
@@ -533,6 +566,11 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
   useEffect(() => {
     authStateRef.current = { session, passwordResetSession }
   }, [session, passwordResetSession])
+
+  useEffect(() => {
+    authStorage.setRemember(rememberSession)
+    if (!rememberSession) authStorage.clearSessionStorage()
+  }, [authStorage, rememberSession])
 
   // Dev-only demo (npm run dev, then ?demo): sample items, no login. Compiled out of builds.
   useEffect(() => {
@@ -719,6 +757,24 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
     void unlock({ preventDefault() {} } as FormEvent).finally(() => setPassword(''))
   })
 
+  useEffect(() => {
+    if (!cloudActionId) return
+    function onPointerDown(event: PointerEvent) {
+      if (event.target instanceof Element && !event.target.closest('.cloud-row-more, .cloud-row-menu')) {
+        setCloudActionId(null)
+      }
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') setCloudActionId(null)
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [cloudActionId])
+
   // Any lock (button, idle, hidden tab) also ends the session in this browser.
   useEffect(() => {
     if (cloudKey) { wasUnlockedRef.current = true; return }
@@ -792,11 +848,12 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
         failuresRef.current += 1
         await new Promise((resolve) => window.setTimeout(resolve, Math.min(30_000, 500 * 2 ** failuresRef.current)))
         return
-      }
-      failuresRef.current = 0
-      autoUnlockRef.current = true
-      setSession(result.session)
-      setShowPassword(false)
+}
+        authStorage.setRemember(rememberSession)
+        failuresRef.current = 0
+        autoUnlockRef.current = true
+        setSession(result.session)
+        setShowPassword(false)
     } catch {
       setError('Incorrect password or unable to sign in.')
       setPassword('')
@@ -876,6 +933,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
           const decrypted = await loadItems(session.access_token, session.user.id, existingKey)
           setCloudKey(existingKey)
           applyDecryptedItems(decrypted)
+          setCloudSection('dashboard')
           setPassword('')
           return
         }
@@ -886,6 +944,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
         setConfig(created.config)
         setCloudKey(created.key)
         applyDecryptedItems(decrypted)
+        setCloudSection('dashboard')
         setPassword('')
         return
       }
@@ -919,6 +978,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
       const decrypted = await loadItems(session.access_token, session.user.id, unlockedKey)
       setCloudKey(unlockedKey)
       applyDecryptedItems(decrypted)
+      setCloudSection('dashboard')
       setPassword('')
     } catch (cause) {
       if (!recoveryMode && password) {
@@ -1983,13 +2043,19 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
     if (!client) return
     closePreview()
     setBusy(true)
-    const { error: signOutError } = await client.auth.signOut()
-    if (signOutError) setError(signOutError.message)
-    else {
-      clearUnlockedState()
+    setError('')
+    try {
+      const { error: signOutError } = await client.auth.signOut()
+      if (signOutError) setError(signOutError.message)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not sign out.')
+    } finally {
+authStorage.clear()
+      setRememberSession(false)
       setPasswordResetSession(false)
+      clearUnlockedState()
+      setBusy(false)
     }
-    setBusy(false)
   }
 
   async function exportCloudBackup(event: FormEvent) {
@@ -2295,6 +2361,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
       if (offset !== backupFile.size) throw new Error('Backup contains unexpected trailing data')
       const refreshed = await loadItems(token, session.user.id, recovered.key)
       applyDecryptedItems(refreshed)
+      setCloudSection('dashboard')
       setBackupFile(null)
       setBackupRestoreCode('')
       setBackupPassword('')
@@ -2964,7 +3031,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
       <main className="cloud-shell">
         <section className="cloud-card" aria-labelledby="cloud-auth-title">
           <button className="cloud-back" onClick={onBack}><ArrowLeft size={16} /> Local vault</button>
-          <span className="cloud-mark"><Cloud size={22} /></span>
+          <img className="cloud-mark brand-logo" src="/logo-neon.png" alt="" width={40} height={40} />
           <h1 id="cloud-auth-title">{session ? 'Unlock cloud vault' : 'Sign in to cloud vault'}</h1>
           <p>{session ? 'Unlock the encryption key on this device. Your cloud password is not sent to the vault API.' : 'Private single-owner account. Public registration is not available here.'}</p>
           {error && <div className="cloud-error" role="alert">{error}</div>}
@@ -3013,9 +3080,22 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
                 </button>
               </div>
             </div>
+            {!session && !passwordResetSession && !recoveryMode && (
+              <label className="cloud-remember">
+                <input
+                  type="checkbox"
+                  checked={rememberSession}
+                  onChange={(event) => setRememberSession(event.target.checked)}
+                />
+                <span>
+                  Keep this tab signed in
+                  <small>Session-only and off by default. Nothing is written to localStorage; it clears when the tab closes.</small>
+                </span>
+              </label>
+            )}
             {passwordResetSession && <>
               <label htmlFor="reset-password-confirm">Confirm new account password</label>
-              <input id="reset-password-confirm" type="password" autoComplete="new-password" value={resetPasswordConfirm} onChange={(event) => setResetPasswordConfirm(event.target.value)} required minLength={12} />
+              <input id="reset-password-confirm" type="password" autoComplete="off" value={resetPasswordConfirm} onChange={(event) => setResetPasswordConfirm(event.target.value)} required minLength={12} />
             </>}
             {recoveryMode && <>
               <label htmlFor="recovery-credential">Cloud recovery credential</label>
@@ -3025,6 +3105,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
               <LockKeyhole size={16} />{busy ? 'Working…' : passwordResetSession ? 'Set new account password' : session ? recoveryMode ? 'Recover encryption key' : 'Unlock cloud vault' : 'Sign in'}
             </button>
           </form>
+          <p className="cloud-no-store-note">Your browser may offer to save this password. Ashraful Vault never stores it in this browser. The session stays in memory, or in sessionStorage only if you opted in above, and clears on lock, sign-out, or tab close.</p>
           {!session && <button className="cloud-text-button" type="button" onClick={() => void sendPasswordReset()} disabled={busy || !ownerEmail}>Forgot password?</button>}
           {session && <button className="cloud-text-button" type="button" onClick={() => setRecoveryMode((current) => !current)}>
             {recoveryMode ? 'Use account password instead' : 'Recover key with recovery credential'}
@@ -3040,8 +3121,8 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
       <input ref={cloudAvatarInputRef} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(event) => void handleCloudAvatarSelected(event)} />
       <input ref={cloudUploadInputRef} type="file" multiple hidden data-cv-upload onChange={(event) => void uploadFiles(event)} />
       <aside className="cloud-sidebar">
-        <div className="cloud-brand">
-          <span className="cloud-mark"><Cloud size={19} /></span>
+<div className="cloud-brand">
+          <img className="cloud-mark brand-logo" src="/logo-neon.png" alt="" width={40} height={40} />
           <div><strong>Ashraful Vault</strong><small>PRIVATE CLOUD</small></div>
         </div>
         <div className="cloud-sidebar-label">WORKSPACE</div>
@@ -3080,7 +3161,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
           <Avatar name="Private Cloud" objectUrl={cloudAvatarUrl} size={32} />
           <div className="cloud-account-copy">
             <strong>Private Cloud</strong>
-            <small>{cloudAvatarLoading ? 'Loading picture…' : cloudAvatarUrl ? 'Profile picture set' : 'Single-owner Vault'}</small>
+            <small>{cloudAvatarLoading ? 'Loading picture…' : cloudAvatarUrl ? null : 'Single-owner Vault'}</small>
           </div>
           <div className="profile-actions">
             <button type="button" className="profile-action" onClick={() => cloudAvatarInputRef.current?.click()} aria-label="Change profile picture" title="Change profile picture"><Pencil size={14} /></button>
@@ -3093,7 +3174,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
 
       <section className="cloud-main">
         <header className="cloud-topbar">
-          <div className="cloud-mobile-brand"><span className="cloud-mark"><Cloud size={18} /></span><strong>Cloud vault</strong></div>
+          <div className="cloud-mobile-brand"><img className="cloud-mark brand-logo" src="/logo-neon.png" alt="" width={40} height={40} /><strong>Cloud vault</strong></div>
           <label className="search cloud-search">
             <Search size={17} aria-hidden="true" />
             <input
@@ -3381,12 +3462,21 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
                     <button type="button" className="cloud-icon-action" onClick={() => void toggleCloudPin(item)} disabled={busy} aria-label={item.metadata.pinned === true ? `Unpin ${item.metadata.name}` : `Pin ${item.metadata.name}`} title={item.metadata.pinned === true ? 'Unpin' : 'Pin'}><Pin size={17} /></button>
                     <button type="button" className="cloud-icon-action" onClick={() => toggleFavorite(item)} disabled={busy} aria-label={favoriteIds.has(item.record.id) ? `Remove ${item.metadata.name} from favorites` : `Add ${item.metadata.name} to favorites`} title={favoriteIds.has(item.record.id) ? 'Remove from favorites' : 'Add to favorites'}><Star size={17} /></button>
                     <button type="button" className="cloud-icon-action" onClick={() => void downloadFolderZip(item)} disabled={busy} aria-label={`Download folder ${item.metadata.name} as ZIP`} title={`Download ${item.metadata.name} as ZIP`}><Archive size={17} /></button>
-                    <button type="button" className="cloud-icon-action danger" onClick={() => void deleteFolder(item)} disabled={busy} aria-label={`Delete folder ${item.metadata.name}`} title="Delete empty folder"><Trash2 size={17} /></button>
-                  </div>
-                </article>
-              ))}
+<button type="button" className="cloud-icon-action danger" onClick={() => void deleteFolder(item)} disabled={busy} aria-label={`Delete folder ${item.metadata.name}`} title="Delete empty folder"><Trash2 size={17} /></button>
+                    </div>
+                    <button type="button" className="cloud-row-more" aria-label={`Actions for ${item.metadata.name}`} aria-haspopup="menu" aria-expanded={cloudActionId === item.record.id} onClick={() => setCloudActionId((current) => current === item.record.id ? null : item.record.id)}><MoreHorizontal size={18} /></button>
+                    {cloudActionId === item.record.id && (
+                      <div className="cloud-row-menu" role="menu" aria-label={`Actions for ${item.metadata.name}`}>
+                        <button type="button" role="menuitem" onClick={() => { setCloudActionId(null); beginCloudKeywords(item) }}>Add or edit keywords</button>
+                        <button type="button" role="menuitem" onClick={() => { setCloudActionId(null); void toggleCloudPin(item) }} aria-label={item.metadata.pinned === true ? `Unpin ${item.metadata.name}` : `Pin ${item.metadata.name}`}>{item.metadata.pinned === true ? 'Unpin' : 'Pin'}</button>
+                        <button type="button" role="menuitem" onClick={() => { setCloudActionId(null); void downloadFolderZip(item) }}>Download as ZIP</button>
+                        <button type="button" role="menuitem" className="danger" onClick={() => { setCloudActionId(null); void deleteFolder(item) }}>Delete empty folder</button>
+                      </div>
+                    )}
+                  </article>
+                ))}
               {visibleFiles.map((item) => isFileMetadata(item.metadata) && (
-                <article className="cloud-row cloud-file-row" key={item.record.id} data-type={isFileMetadata(item.metadata) ? item.metadata.type.split('/')[0] : undefined}>
+                <article className="cloud-row cloud-file-row" key={item.record.id} data-type={isFileMetadata(item.metadata) ? item.metadata.type.split('/')[0] : undefined} onClick={(event) => { if (event.target instanceof Element && event.target.closest('.cloud-row-actions, .cloud-row-more, .cloud-row-menu, .cloud-row-select')) return; openCloudPreview(item) }}>
                   <span className="cloud-row-icon-wrap">
                     <label className="cloud-row-select">
                       <input type="checkbox" checked={selectedIds.has(item.record.id)} onChange={() => toggleSelected(item.record.id)} aria-label={`Select ${item.metadata.name}`} />
@@ -3407,12 +3497,22 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
                     <button type="button" className="cloud-icon-action" onClick={() => beginCloudKeywords(item)} aria-label={`Edit search keywords for ${item.metadata.name}`} title="Add or edit search keywords"><Tag size={17} /></button>
                     <button type="button" className="cloud-icon-action" onClick={() => void toggleCloudPin(item)} disabled={busy} aria-label={item.metadata.pinned === true ? `Unpin ${item.metadata.name}` : `Pin ${item.metadata.name}`} title={item.metadata.pinned === true ? 'Unpin' : 'Pin'}><Pin size={17} /></button>
                     <button type="button" className="cloud-icon-action" onClick={() => void toggleFavorite(item)} disabled={busy} aria-label={favoriteIds.has(item.record.id) ? `Remove ${item.metadata.name} from favorites` : `Add ${item.metadata.name} to favorites`} title={favoriteIds.has(item.record.id) ? 'Remove from favorites' : 'Add to favorites'}><Star size={17} /></button>
-                    <button type="button" className="cloud-icon-action" onClick={() => openCloudPreview(item)} disabled={busy} aria-label={`Preview ${item.metadata.name}`} title={`Preview ${item.metadata.name}`}><Eye size={17} /></button>
                     {item.record.status === 'complete' && <button type="button" className="cloud-icon-action" onClick={() => void downloadFile(item)} disabled={busy} aria-label={`Download ${item.metadata.name}`} title={`Download ${item.metadata.name}`}><Download size={17} /></button>}
-                    <button type="button" className="cloud-icon-action danger" onClick={() => void deleteFile(item)} disabled={busy} aria-label={item.record.status === 'deleting' ? `Retry deletion of ${item.metadata.name}` : `Delete ${item.metadata.name}`} title={item.record.status === 'deleting' ? 'Retry pending deletion' : 'Delete file'}><Trash2 size={17} /></button>
-                  </div>
-                </article>
-              ))}
+<button type="button" className="cloud-icon-action danger" onClick={() => void deleteFile(item)} disabled={busy} aria-label={item.record.status === 'deleting' ? `Retry deletion of ${item.metadata.name}` : `Delete ${item.metadata.name}`} title={item.record.status === 'deleting' ? 'Retry pending deletion' : 'Delete file'}><Trash2 size={17} /></button>
+                    </div>
+                    <button type="button" className="cloud-row-more" aria-label={`Actions for ${item.metadata.name}`} aria-haspopup="menu" aria-expanded={cloudActionId === item.record.id} onClick={() => setCloudActionId((current) => current === item.record.id ? null : item.record.id)}><MoreHorizontal size={18} /></button>
+                    {cloudActionId === item.record.id && (
+                      <div className="cloud-row-menu" role="menu" aria-label={`Actions for ${item.metadata.name}`}>
+                        <button type="button" role="menuitem" onClick={() => { setCloudActionId(null); beginCloudKeywords(item) }}>Add or edit keywords</button>
+                        <button type="button" role="menuitem" onClick={() => { setCloudActionId(null); void toggleCloudPin(item) }} aria-label={item.metadata.pinned === true ? `Unpin ${item.metadata.name}` : `Pin ${item.metadata.name}`}>{item.metadata.pinned === true ? 'Unpin' : 'Pin'}</button>
+                        <button type="button" role="menuitem" onClick={() => { setCloudActionId(null); void toggleFavorite(item) }} aria-label={favoriteIds.has(item.record.id) ? `Remove ${item.metadata.name} from favorites` : `Add ${item.metadata.name} to favorites`}>{favoriteIds.has(item.record.id) ? 'Remove from favorites' : 'Add to favorites'}</button>
+                        <button type="button" role="menuitem" onClick={() => { setCloudActionId(null); openCloudPreview(item) }}>Preview</button>
+                        <button type="button" role="menuitem" onClick={() => { setCloudActionId(null); void downloadFile(item) }}>Download</button>
+                        <button type="button" role="menuitem" className="danger" onClick={() => { setCloudActionId(null); void deleteFile(item) }}>{item.record.status === 'deleting' ? 'Retry deletion' : 'Delete'}</button>
+                      </div>
+                    )}
+                  </article>
+                ))}
               {busy && visibleFolders.length === 0 && visibleFiles.length === 0 && <div className="cv-skeleton" role="status" aria-label="Loading"><i /><i /><i /></div>}
               {!busy && visibleFolders.length === 0 && visibleFiles.length === 0 && <div className="cloud-empty">
                 <Cloud size={24} />
@@ -3616,11 +3716,11 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
                 <div className="cloud-panel-heading"><div><h2>Change password</h2><p>Both authentication and the VMK wrapper change. The VMK and file ciphertext remain unchanged.</p></div><KeyRound size={19} /></div>
                 <form className="cloud-password-form cloud-form" onSubmit={(event) => void changePassword(event)}>
                   <label htmlFor="current-cloud-password">Current password</label>
-                  <input id="current-cloud-password" className="ds-input" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required />
+                  <input id="current-cloud-password" className="ds-input" type="password" autoComplete="off" value={password} onChange={(event) => setPassword(event.target.value)} required />
                   <label htmlFor="new-cloud-password">New password</label>
-                  <input id="new-cloud-password" className="ds-input" type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} minLength={12} required />
+                  <input id="new-cloud-password" className="ds-input" type="password" autoComplete="off" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} minLength={12} required />
                   <label htmlFor="confirm-cloud-password">Confirm new password</label>
-                  <input id="confirm-cloud-password" className="ds-input" type="password" autoComplete="new-password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} minLength={12} required />
+                  <input id="confirm-cloud-password" className="ds-input" type="password" autoComplete="off" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} minLength={12} required />
                   <button className="ds-button ds-button--primary" type="submit" disabled={busy}>Change password</button>
                 </form>
               </section>
@@ -3673,7 +3773,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
               <p>Backup files contain encrypted item data and an encrypted manifest. Keep each backup recovery credential separate from its backup file.</p>
               {!backupRecoveryCode && <form className="cloud-form" onSubmit={(event) => void exportCloudBackup(event)}>
                 <label htmlFor="backup-auth-password">Account password to authorize export</label>
-                <input id="backup-auth-password" className="ds-input" type="password" autoComplete="current-password" value={backupPassword} onChange={(event) => setBackupPassword(event.target.value)} minLength={1} required />
+                <input id="backup-auth-password" className="ds-input" type="password" autoComplete="off" value={backupPassword} onChange={(event) => setBackupPassword(event.target.value)} minLength={1} required />
                 <button className="ds-button ds-button--primary" type="submit" disabled={busy}><Archive size={16} />Export encrypted backup</button>
               </form>}
               {backupRecoveryCode && <div className="cloud-recovery-box">
@@ -3695,7 +3795,7 @@ export function CloudVault({ onBack }: { onBack: () => void }) {
                 <label htmlFor="cloud-backup-code">Backup recovery credential</label>
                 <textarea id="cloud-backup-code" className="ds-textarea" value={backupRestoreCode} onChange={(event) => setBackupRestoreCode(event.target.value)} rows={3} required />
                 <label htmlFor="restore-auth-password">Current account password</label>
-                <input id="restore-auth-password" className="ds-input" type="password" autoComplete="current-password" value={backupPassword} onChange={(event) => setBackupPassword(event.target.value)} required />
+                <input id="restore-auth-password" className="ds-input" type="password" autoComplete="off" value={backupPassword} onChange={(event) => setBackupPassword(event.target.value)} required />
                 <button className="ds-button ds-button--primary" type="submit" disabled={busy || !backupFile}>Restore to empty cloud vault</button>
               </form>
             </section>

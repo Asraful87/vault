@@ -17,9 +17,10 @@
 html,
 body,
 #root {
-  min-width: 320px;
+  min-width: 0;
   min-height: 100%;
   margin: 0;
+  overflow-x: clip;
 }
 
 html {
@@ -28,6 +29,24 @@ html {
 
 body {
   overflow-x: clip;
+}
+
+.modal-backdrop {
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.folder-dialog {
+  min-width: 0;
+  max-width: calc(100vw - 32px);
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.preview-dialog {
+  min-width: 0;
+  max-width: calc(100vw - 32px);
+  overflow: hidden;
 }
 
 button,
