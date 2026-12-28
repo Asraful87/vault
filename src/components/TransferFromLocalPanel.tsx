@@ -361,7 +361,7 @@ export function TransferFromLocalPanel({
               <input
                 id="transfer-local-password"
                 type="password"
-                autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore data-bwignore
+                autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore
                 value={localPassword}
                 onChange={(event) => setLocalPassword(event.target.value)}
                 disabled={unlocking}
