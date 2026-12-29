@@ -148,7 +148,11 @@ test('local App source avoids browser storage and clears local auth state on loc
   assert.ok(!/sessionStorage\s*\./.test(source))
   assert.ok(!source.includes('autoComplete="current-password"'))
   assert.ok(!source.includes('autoComplete="new-password"'))
-  assert.ok((source.match(/autoComplete="off"/g) ?? []).length >= 7)
+  assert.ok((source.match(/autoComplete="off"/g) ?? []).length >= 4)
+  // The master password change fields moved into the shared credential form.
+  const form = readFileSync(new URL('../src/components/CredentialForm.tsx', import.meta.url), 'utf8')
+  assert.ok(form.includes('autoComplete="off"'))
+  assert.doesNotMatch(form, /localStorage|sessionStorage|console\./)
   assert.ok(source.includes('setAvatarFile(null)'))
   assert.ok(source.includes('setShowAvatarEditor(false)'))
   assert.ok(source.includes('setUploadProgress(null)'))

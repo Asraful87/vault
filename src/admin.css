@@ -114,3 +114,13 @@ body:has(.admin-page) { margin: 0; background: #faf6ef; }
 
 /* Centre the sidebar and panel as one block on wide screens. */
 @media (min-width: 1024px) { .admin-page { padding-inline: max(24px, calc((100% - 1164px) / 2)); } }
+
+.cred-form { display: grid; gap: 8px; min-width: 0; }
+.cred-form ul { margin: 0 0 4px; padding-left: 18px; }
+.cred-form input.ds-input { width: 100%; min-height: 44px; }
+.cred-form .cred-check { display: flex; align-items: flex-start; gap: 8px; min-height: 32px; }
+.cred-form .cred-check input { width: 18px; height: 18px; margin: 2px 0 0; flex: none; }
+.cred-strength { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cred-form [data-ok="false"] { color: #a32b1d; }
+.cred-form button { min-height: 44px; }
+.admin-page .cred-form input.ds-input { background: var(--card); color: var(--ink); border: 1px solid var(--line); }

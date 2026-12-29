@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ComponentType, type FormEvent } from 'react'
 import { AdminPage } from './AdminPage'
+import { CredentialForm } from './CredentialForm'
+import { changeCloudCredential, cloudLockout, type ChangeResult } from '../lib/credentials'
 import { createClient, type Session, type SupabaseClient } from '@supabase/supabase-js'
 import {
   Archive,
@@ -347,8 +349,6 @@ const [authStorage] = useState(() => createCloudAuthController())
   const [cloudSearchNameDraft, setCloudSearchNameDraft] = useState('')
   const [cloudEditingSearchId, setCloudEditingSearchId] = useState<string | null>(null)
   const [cloudEditNameDraft, setCloudEditNameDraft] = useState('')
-  const [newPassword, setNewPassword] = useState('')
-  const [confirmPassword, setConfirmPassword] = useState('')
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
   const [folderZip, setFolderZip] = useState<{ folderId: string; progress: FolderZipProgress } | null>(null)
   const folderZipAbortRef = useRef<AbortController | null>(null)
@@ -520,8 +520,6 @@ authStorage.clear()
     setSelectedIds(new Set())
     setPassword('')
     setShowPassword(false)
-    setNewPassword('')
-    setConfirmPassword('')
     setRecoveryCredential('')
     setRecoveryMode(false)
     setRecoveryCodeToSave('')
@@ -2050,55 +2048,35 @@ authStorage.clear()
     }
   }
 
-  async function changePassword(event: FormEvent) {
-    event.preventDefault()
-    if (!client || !authClient || !session || !ownerEmail || !config || !cloudKey) return
-    if (newPassword.length < 12 || newPassword !== confirmPassword) {
-      setError(newPassword.length < 12 ? 'Use at least 12 characters for the new password' : 'The new passwords do not match')
-      return
-    }
+  async function changePassword(current: string, next: string): Promise<ChangeResult> {
+    if (!client || !authClient || !session || !ownerEmail || !config || !cloudKey) return { ok: false, message: 'Unlock the cloud vault first.' }
     closePreview()
     setBusy(true)
     setError('')
     setNotice('')
-    let pendingSaved = false
     try {
-      const verified = await signInWithOwner(authClient, ownerEmail, password)
-      if (!verified.ok) throw new Error(verified.error)
-      const token = verified.session.access_token
-      const changed = await rewrapCloudKey(password, newPassword, session.user.id, config)
-      await cloudJson<void>('config/pending', token, { method: 'POST', body: JSON.stringify(changed.config) })
-      pendingSaved = true
-      const { error: updateError } = await client.auth.updateUser({ password: newPassword })
-      if (updateError) {
-        await cloudJson<void>('config/pending', token, { method: 'DELETE' })
-        pendingSaved = false
-        throw updateError
-      }
-      try {
-        await cloudJson<void>('config/finalize', token, { method: 'POST', body: '{}' })
-        setConfig(changed.config)
-        setCloudKey(changed.key)
-        setNotice('Password changed. Your encrypted files were not re-encrypted; only the VMK wrapper changed.')
-      } catch (cause) {
-        setConfig({ ...changed.config, pending_kdf_salt: changed.config.kdf_salt, pending_wrapped_vmk: changed.config.wrapped_vmk, pending_wrap_iv: changed.config.wrap_iv, pending_kdf_iterations: changed.config.kdf_iterations })
-        setCloudKey(changed.key)
-        setNotice(`Password changed, but finalizing its encryption-key wrapper failed. Sign out and sign in with the new password to complete recovery. ${errorMessage(cause, '')}`)
-      }
-      setPassword('')
-      setNewPassword('')
-      setConfirmPassword('')
-    } catch (cause) {
-      if (pendingSaved) {
-        try {
-          await cloudJson<void>('config/pending', session.access_token, { method: 'DELETE' })
-        } catch (cleanupCause) {
-          setError(`${errorMessage(cause, 'Could not change password')}. A pending key wrapper could not be cleared: ${errorMessage(cleanupCause, 'cleanup failed')}`)
-          setBusy(false)
-          return
-        }
-      }
-      setError(errorMessage(cause, 'Could not change password'))
+      const result = await changeCloudCredential({
+        verify: async () => {
+          const verified = await signInWithOwner(authClient, ownerEmail, current)
+          return verified.ok ? { ok: true, token: verified.session.access_token } : verified
+        },
+        rewrap: () => rewrapCloudKey(current, next, session.user.id, config),
+        savePending: (token, changed) => cloudJson<void>('config/pending', token, { method: 'POST', body: JSON.stringify(changed.config) }),
+        clearPending: (token) => cloudJson<void>('config/pending', token, { method: 'DELETE' }),
+        updateAuthPassword: () => client.auth.updateUser({ password: next }),
+        finalize: (token) => cloudJson<void>('config/finalize', token, { method: 'POST', body: '{}' }),
+        signOutOthers: () => client.auth.signOut({ scope: 'others' }),
+      })
+      if (!result.ok) return result
+      const { config: changed, key } = result.next
+      setConfig(result.finalized ? changed : { ...changed, pending_kdf_salt: changed.kdf_salt, pending_wrapped_vmk: changed.wrapped_vmk, pending_wrap_iv: changed.wrap_iv, pending_kdf_iterations: changed.kdf_iterations })
+      setCloudKey(key)
+      setNotice([
+        'Password changed. Files were not re-encrypted.',
+        result.finalized ? '' : 'Sign out and sign in with the new password to finish.',
+        result.othersSignedOut ? 'Other sessions were signed out.' : 'Other sessions could not be signed out.',
+      ].filter(Boolean).join(' '))
+      return { ok: true }
     } finally {
       setBusy(false)
     }
@@ -3217,22 +3195,12 @@ authStorage.clear()
                   <div><strong>Private Cloud</strong><small>Single-owner Vault</small></div>
                   <span className="ds-badge ds-badge--success">Unlocked</span>
                 </div>
-                <div className="cloud-panel-actions">
-                  <button type="button" className="ds-button ds-button--secondary" onClick={lockCloudVault}><LockKeyhole size={16} />Lock vault</button>
-                  <button type="button" className="ds-button ds-button--danger" onClick={() => void signOut()} disabled={busy}><LogOut size={16} />Sign out</button>
-                </div>
               </section>
               <section className="cloud-panel">
                 <div className="cloud-panel-heading"><div><h2>Change password</h2><p>Both authentication and the VMK wrapper change. The VMK and file ciphertext remain unchanged.</p></div><KeyRound size={19} /></div>
-                <form className="cloud-password-form cloud-form" onSubmit={(event) => void changePassword(event)}>
-                  <label htmlFor="current-cloud-password">Current password</label>
-                  <input id="current-cloud-password" className="ds-input" type="password" autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore value={password} onChange={(event) => setPassword(event.target.value)} required />
-                  <label htmlFor="new-cloud-password">New password</label>
-                  <input id="new-cloud-password" className="ds-input" type="password" autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore value={newPassword} onChange={(event) => setNewPassword(event.target.value)} minLength={12} required />
-                  <label htmlFor="confirm-cloud-password">Confirm new password</label>
-                  <input id="confirm-cloud-password" className="ds-input" type="password" autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} minLength={12} required />
-                  <button className="ds-button ds-button--primary" type="submit" disabled={busy}>Change password</button>
-                </form>
+                <CredentialForm id="cloud-credential" noun="Password" lockout={cloudLockout} onSubmit={changePassword}
+                  consequences={['Changes your sign-in password and re-wraps the encryption key. Other sessions are signed out.', 'Your recovery credential stays the same. Without the password or that credential (or a backup and its credential), cloud files cannot be recovered.']}
+                  acknowledge="I have my recovery credential saved and understand these changes." />
               </section>
               <section className="cloud-panel">
                 <div className="cloud-panel-heading"><div><h2>Auto-lock</h2><p>Lock the cloud vault after inactivity on this device. Applies only while the cloud vault is unlocked.</p></div></div>

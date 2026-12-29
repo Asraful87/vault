@@ -128,6 +128,8 @@ import {
   type NotificationPermissionState,
 } from './lib/reminder'
 import './dashboard.css'
+import { CredentialForm } from './components/CredentialForm'
+import { localLockout, type ChangeResult } from './lib/credentials'
 
 interface WritableFile {
   write(chunk: ArrayBuffer | Uint8Array): Promise<void>
@@ -243,10 +245,6 @@ function App({ settingsOnly = false }: { settingsOnly?: boolean }) {
   const avatarObjectUrlRef = useRef<string | null>(null)
   const folderZipAbortRef = useRef<AbortController | null>(null)
   const [changingPassword, setChangingPassword] = useState(false)
-  const [showChangePassword, setShowChangePassword] = useState(false)
-  const [currentMasterPassword, setCurrentMasterPassword] = useState('')
-  const [newMasterPassword, setNewMasterPassword] = useState('')
-  const [newMasterPasswordConfirm, setNewMasterPasswordConfirm] = useState('')
   const [backupBusy, setBackupBusy] = useState(false)
   const [showRecoveryKey, setShowRecoveryKey] = useState(false)
   const [recoveryCode, setRecoveryCode] = useState('')
@@ -387,7 +385,6 @@ function App({ settingsOnly = false }: { settingsOnly?: boolean }) {
     setActiveSection('Overview')
     setShowCreateFolder(false)
     setFolderName('')
-    setShowChangePassword(false)
     setShowRecoveryKey(false)
     setRecoveryCode('')
     setShowRestore(false)
@@ -395,9 +392,6 @@ function App({ settingsOnly = false }: { settingsOnly?: boolean }) {
     setRestoreCode('')
     setRestorePassword('')
     setRestorePasswordConfirm('')
-    setCurrentMasterPassword('')
-    setNewMasterPassword('')
-    setNewMasterPasswordConfirm('')
     setError('')
   }, [previewSession])
 
@@ -747,27 +741,16 @@ setActiveFolderId(null)
     }
   }
 
-  async function changeMasterPassword(event: FormEvent) {
-    event.preventDefault()
+  async function changeMasterPassword(currentPassword: string, nextPassword: string): Promise<ChangeResult> {
     setError('')
-    if (!vaultFingerprint || !vaultKey) {
-      setError('Unlock the vault before changing its password.')
-      return
-    }
-    if (newMasterPassword.length < 12) {
-      setError('Choose a master password with at least 12 characters.')
-      return
-    }
-    if (newMasterPassword !== newMasterPasswordConfirm) {
-      setError('The new passwords do not match.')
-      return
-    }
+    if (!vaultFingerprint || !vaultKey) return { ok: false, message: 'Unlock the vault before changing its password.' }
+    const moved: ChangeResult = { ok: false, message: 'The vault was locked, so nothing was confirmed. Unlock and check which password works.' }
 
     const session = vaultSessionRef.current
     setChangingPassword(true)
     try {
-      const currentKey = await unlockLocalVault(currentMasterPassword)
-      if (session !== vaultSessionRef.current) return
+      const currentKey = await unlockLocalVault(currentPassword)
+      if (session !== vaultSessionRef.current) return moved
       const snapshot = await getEncryptedVaultSnapshot()
       if (snapshot.fingerprint !== vaultFingerprint) {
         throw new Error('Vault changed in another tab. Lock and unlock before retrying.')
@@ -778,34 +761,30 @@ setActiveFolderId(null)
           decryptRecordData(currentKey, record),
           decryptRecordMetadata<Record<string, unknown>>(currentKey, record),
         ])
-        if (session !== vaultSessionRef.current) return
+        if (session !== vaultSessionRef.current) return moved
         plainRecords.push({ id: record.id, kind: record.kind, data, metadata })
       }
 
-      if (session !== vaultSessionRef.current) return
-      const newKey = await replaceLocalVault(newMasterPassword, plainRecords, {
+      if (session !== vaultSessionRef.current) return moved
+      const newKey = await replaceLocalVault(nextPassword, plainRecords, {
         expectedFingerprint: vaultFingerprint,
         expectedRevision: snapshot.revision,
         settings: snapshot.settings,
       })
       const newFingerprint = await getVaultFingerprint()
       const nextRecords = await listEncryptedRecords()
-      if (session !== vaultSessionRef.current) return
+      if (session !== vaultSessionRef.current) return moved
       closePreview()
       lockChannelRef.current?.postMessage({ type: 'lock' })
       setVaultKey(newKey)
       setVaultFingerprint(newFingerprint)
       setSecuritySettings(snapshot.settings)
       setRecords(nextRecords)
-      setShowChangePassword(false)
-      setCurrentMasterPassword('')
-      setNewMasterPassword('')
-      setNewMasterPasswordConfirm('')
       showToast('Master password changed')
+      return { ok: true }
     } catch (cause) {
-      if (session === vaultSessionRef.current) {
-        setError(cause instanceof Error ? cause.message : 'Could not change the master password.')
-      }
+      const message = cause instanceof Error ? cause.message : 'Could not change the master password.'
+      return { ok: false, message, wrongCurrent: message === 'Incorrect master password' }
     } finally {
       setChangingPassword(false)
     }
@@ -2442,7 +2421,11 @@ setActiveFolderId(null)
                 {settingsSection === 'Master Password' && <section className="settings-card" aria-labelledby="password-title">
                   <div className="settings-card-heading"><div><h2 id="password-title">Master password</h2><p>Change the password used to unlock this local vault.</p></div><KeyRound size={19} /></div>
                   <p className="settings-note">Changing it re-encrypts the local vault with a new key. The operation may take time for large files. Existing recovery backups remain independently recoverable.</p>
-                  <button className="button-secondary" onClick={() => setShowChangePassword(true)}>Change master password <ChevronRight size={15} /></button>
+                  <CredentialForm id="local-credential" noun="Master password" lockout={localLockout} onSubmit={changeMasterPassword}
+                    consequences={['A forgotten master password cannot be recovered or reset by anyone.', 'If the change fails, the vault keeps the old password. Do not close the tab while it runs.', 'Older backups still open with their own recovery keys.']}
+                    acknowledge="I have a backup, or accept the risk, and understand a forgotten password is unrecoverable.">
+                    <button type="button" className="ds-button ds-button--secondary" onClick={() => void exportBackup()} disabled={backupBusy || changingPassword}>Export a backup first</button>
+                  </CredentialForm>
                 </section>}
                 {settingsSection === 'Automatic Lock' && <section className="settings-card" aria-labelledby="auto-lock-title">
                   <div className="settings-card-heading"><div><h2 id="auto-lock-title">Automatic lock</h2><p>Choose when this browser should lock an inactive vault.</p></div><Clock3 size={19} /></div>
@@ -2731,23 +2714,6 @@ setActiveFolderId(null)
             <label className="field-label" htmlFor="folder-name">Folder name</label>
             <input id="folder-name" className="dialog-input" value={folderName} onChange={(event) => setFolderName(event.target.value)} autoFocus maxLength={120} required />
             <div className="dialog-actions"><button type="button" className="button-secondary" onClick={() => setShowCreateFolder(false)}>Cancel</button><button type="submit" className="button-primary"><FolderPlus size={15} />Create folder</button></div>
-          </form>
-        </Modal>
-      )}
-      {showChangePassword && (
-        <Modal labelledBy="change-password-title" onClose={() => { if (!changingPassword) setShowChangePassword(false) }}>
-          <form onSubmit={changeMasterPassword}>
-            <h2 id="change-password-title">Change master password</h2>
-            <p className="dialog-copy">Your files and metadata will be re-encrypted with a new key. A failed change leaves the original vault intact; recovery backups remain independent.</p>
-            <label className="field-label" htmlFor="current-master-password">Current master password</label>
-            <input id="current-master-password" className="dialog-input" type="password" autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore value={currentMasterPassword} onChange={(event) => setCurrentMasterPassword(event.target.value)} required />
-            <label className="field-label dialog-label" htmlFor="new-master-password">New master password</label>
-            <input id="new-master-password" className="dialog-input" type="password" autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore minLength={12} value={newMasterPassword} onChange={(event) => setNewMasterPassword(event.target.value)} required />
-            <p className="password-hint"><KeyRound size={14} /> At least 12 characters.</p>
-            <label className="field-label dialog-label" htmlFor="confirm-master-password">Confirm new password</label>
-            <input id="confirm-master-password" className="dialog-input" type="password" autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore minLength={12} value={newMasterPasswordConfirm} onChange={(event) => setNewMasterPasswordConfirm(event.target.value)} required />
-            {error && <p className="auth-error" role="alert">{error}</p>}
-            <div className="dialog-actions"><button type="button" className="button-secondary" onClick={() => setShowChangePassword(false)} disabled={changingPassword}>Cancel</button><button type="submit" className="button-primary" disabled={changingPassword}>{changingPassword ? 'Re-encryptingâ€¦' : 'Change password'}</button></div>
           </form>
         </Modal>
       )}

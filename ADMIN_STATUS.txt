@@ -1,14 +1,22 @@
 ADMIN_STATUS
 
-Applied: yes (Claude admin redesign: category/subcategory layout)
+Applied: yes (Claude admin fix v2: responsive light theme, local vault settings)
 Lint: 0 errors (OCR warnings only)
 Tests: 328/328 pass, 0 fail
 Build: preview build passed
 Preview deployed: yes, https://preview.vault-cg6.pages.dev
 Preview /#admin: HTTP 200, bundle contains "Mili Admin Panel"
-Commit: 350084e
+Commit: f620f10
 Pushed: yes, feature/premium-vault-redesign
 Pending/untracked examples: .env*, *.log, *.bak*, fix-*.mjs, probe.mts, reset-dev-vault.sql, vault-source.zip, public/ocr (generated), supabase/.temp
 Recovery/auth-fix: not applied
 Production deployed: no (last production deploy remains earlier, not this admin commit)
 Note: /admin path blocked by Cloudflare Access; use /#admin hash route instead
+
+Keepalive worker:
+Name: vault-keepalive
+Cron: 0 3 */3 * *
+Targets: prod zbqqrgfnerqrwesfxnnl.supabase.co /auth/v1/health ; dev yiwamyomwnejkwhpugcq.supabase.co /auth/v1/health
+Deploy URL: https://vault-keepalive.exclusivenaeems.workers.dev
+Secrets set (owner, never commit): PROD_SUPABASE_URL, PROD_SUPABASE_ANON_KEY, DEV_SUPABASE_URL, DEV_SUPABASE_ANON_KEY on the vault-keepalive worker
+Last ping status: OK - PROD 200, DEV 200 at 2026-12-29T15:35:50Z
