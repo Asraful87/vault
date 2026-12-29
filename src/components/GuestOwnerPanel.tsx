@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { cloudBinary, cloudJson } from '../lib/cloudApi'
+import { newPin } from '../lib/admin'
 
 export interface GuestInboxItem { id: string; guest_name: string; file_name: string; bytes: number; created_at: string }
 const G = '../guest/owner'
@@ -21,6 +22,10 @@ export function GuestOwnerPanel({ token, onImport, onToast }: { token: string; o
     setInbox(Array.isArray(inboxData) ? inboxData : [])
   }
   async function run(action: () => Promise<unknown>, success: string) {
+    if (success.endsWith('copied')) {
+      await action().then(() => onToast(success), () => onToast('Could not copy', true))
+      return
+    }
     setBusy(true); setNote('')
     try { await action(); if (success) onToast(success) } catch (cause) { onToast(cause instanceof Error ? cause.message : 'Something went wrong', true) }
     await load().catch(() => undefined)
@@ -41,22 +46,22 @@ export function GuestOwnerPanel({ token, onImport, onToast }: { token: string; o
     <section className="cloud-panel">
       <div className="cloud-panel-heading"><div><h2>Guest drop-box</h2><p>Share <code>{location.origin}/guest</code> with your password. Guests can only send files.</p></div></div>
       <label className="cloud-toggle"><input type="checkbox" checked={settings.enabled} disabled={busy} onChange={(e) => void run(() => save(e.target.checked), 'Saved')} /> Allow guest uploads</label>
-      {settings.nextPassword && <p role="status">Next guest password #{settings.nextPassword}</p>}
-      {settings.pins.length > 0 && (
-        <div>
-          {settings.pins.map((pin, index) => (
-            <div key={index} className={settings.nextPassword === index + 1 ? 'cloud-filter-chip active' : ''}>
-              <span>Password {index + 1}: {pin}</span>
-              <button type="button" className="ds-button ds-button--secondary" onClick={() => void navigator.clipboard.writeText(pin)}>Copy</button>
-            </div>
-          ))}
-        </div>
-      )}
-      {passwords.map((value, index) => (
-        <input key={index} className="ds-input" type="text" autoComplete="off" aria-label={`Guest password ${index + 1}`} placeholder={`Password ${index + 1} (4+ characters)`} value={value} onChange={(e) => setPasswords((current) => current.map((item, i) => i === index ? e.target.value : item))} />
-      ))}
       <div className="cloud-panel-actions">
-        <button type="button" className="ds-button ds-button--secondary" disabled={busy || passwords.some((value) => value.length < 4)} onClick={() => void run(async () => { await save(settings.enabled, passwords); setPasswords(['', '', '', '', '']) }, 'Passwords saved. Guests must sign in again.')} >Save 5 passwords</button>
+        <button type="button" className="ds-button ds-button--secondary" onClick={() => void run(() => navigator.clipboard.writeText(`${location.origin}/guest`), 'Guest link copied')}>Copy guest link</button>
+      </div>
+      {settings.nextPassword && <p role="status">Next guest PIN: #{settings.nextPassword}</p>}
+      {passwords.map((value, index) => (
+        <div key={index} className={settings.nextPassword === index + 1 ? 'admin-pin next' : 'admin-pin'}>
+          <label htmlFor={`guest-pin-${index}`}>PIN {index + 1}{settings.nextPassword === index + 1 ? ' (next)' : ''}</label>
+          <input id={`guest-pin-${index}`} className="ds-input" type="text" autoComplete="off" placeholder="4+ characters" value={value} onChange={(e) => setPasswords((current) => current.map((item, i) => i === index ? e.target.value : item))} />
+          <button type="button" className="ds-button ds-button--secondary" disabled={!value} onClick={() => void run(() => navigator.clipboard.writeText(value), `PIN ${index + 1} copied`)}>Copy</button>
+          <button type="button" className="ds-button ds-button--secondary" onClick={() => setPasswords((current) => current.map((item, i) => i === index ? newPin() : item))}>Regenerate</button>
+        </div>
+      ))}
+      <p>Saving restarts the rotation at PIN 1 and signs guests out.</p>
+      <div className="cloud-panel-actions">
+        <button type="button" className="ds-button ds-button--secondary" disabled={busy} onClick={() => setPasswords(Array.from({ length: 5 }, newPin))}>Regenerate all</button>
+        <button type="button" className="ds-button ds-button--primary" disabled={busy || passwords.some((value) => value.length < 4)} onClick={() => void run(() => save(settings.enabled, passwords), 'PINs saved. Guests must sign in again.')}>Save 5 PINs</button>
         <button type="button" className="ds-button ds-button--secondary" disabled={busy} onClick={() => void run(load, '')}>Refresh inbox</button>
       </div>
       {note && <p role="status">{note}</p>}

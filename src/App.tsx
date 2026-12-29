@@ -27,7 +27,6 @@ import {
   Pin,
   RotateCcw,
   Search,
-  Settings,
   Shield,
   Star,
   Tag,
@@ -219,11 +218,10 @@ const navItems = [
 const secondaryNavItems = [
   { name: 'Trash' as Section, icon: Trash2 },
   { name: 'Storage' as Section, icon: HardDrive },
-  { name: 'Settings' as Section, icon: Settings },
 ]
 
-function App() {
-  const [cloudMode, setCloudMode] = useState(window.location.hash === '#cloud' || window.location.pathname === '/admin' || (import.meta.env.DEV && new URLSearchParams(window.location.search).has('demo')))
+function App({ settingsOnly = false }: { settingsOnly?: boolean }) {
+  const [cloudMode, setCloudMode] = useState(!settingsOnly && (window.location.hash === '#cloud' || (import.meta.env.DEV && new URLSearchParams(window.location.search).has('demo'))))
   const [locked, setLocked] = useState(true)
   const [passwordVisible, setPasswordVisible] = useState(false)
   const [unlocking, setUnlocking] = useState(false)
@@ -258,7 +256,7 @@ function App() {
   const [restorePassword, setRestorePassword] = useState('')
   const [restorePasswordConfirm, setRestorePasswordConfirm] = useState('')
   const [confirmRestoreReplacement, setConfirmRestoreReplacement] = useState(false)
-  const [activeSection, setActiveSection] = useState<Section>('Overview')
+  const [activeSection, setActiveSection] = useState<Section>(settingsOnly ? 'Settings' : 'Overview')
   const [searchQuery, setSearchQuery] = useState('')
   const [contentSearchEnabled, setContentSearchEnabled] = useState(false)
   const [keywordTargetId, setKeywordTargetId] = useState<string | null>(null)
@@ -2252,8 +2250,8 @@ setActiveFolderId(null)
               }} />
             </form>
             <div className="auth-assurance"><span><Check size={14} /> AES-256-GCM encryption</span><span><Check size={14} /> Stored only in this browser</span></div>
-            <button className="secondary-button cloud-mode-button" type="button" onClick={() => openCloudVault()}><Cloud size={16} />Open cloud vault</button>
-            <button className="button-secondary cloud-mode-button" type="button" onClick={() => { location.hash = 'guest' }}>Login as guest</button>
+            {!settingsOnly && <button className="secondary-button cloud-mode-button" type="button" onClick={() => openCloudVault()}><Cloud size={16} />Open cloud vault</button>}
+            {!settingsOnly && <button className="button-secondary cloud-mode-button" type="button" onClick={() => { location.hash = 'guest' }}>Login as guest</button>}
           </section>
           <p className="auth-footnote"><CloudOff size={14} /> Local vault Â· Cloud Vault is separate</p>
         </div>

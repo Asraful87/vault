@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ComponentType, type FormEvent } from 'react'
+import { AdminPage } from './AdminPage'
 import { createClient, type Session, type SupabaseClient } from '@supabase/supabase-js'
 import {
   Archive,
@@ -284,7 +285,7 @@ function cloudFolderArchiveItems(
 
 const DEMO = import.meta.env.DEV && new URLSearchParams(window.location.search).has('demo')
 
-export function CloudVault({ onBack }: { onBack: () => void }) {
+export function CloudVault({ onBack, admin = false, localSettings: LocalSettings = () => null }: { onBack: () => void; admin?: boolean; localSettings?: ComponentType }) {
 const [authStorage] = useState(() => createCloudAuthController())
   const [rememberSession, setRememberSession] = useState(readRememberPreference())
   const cloudAuthStorage = authStorage.storage
@@ -329,7 +330,7 @@ const [authStorage] = useState(() => createCloudAuthController())
   const cloudAvatarStoreRef = useRef<CloudAvatarStore | null>(null)
   const cloudAvatarInputRef = useRef<HTMLInputElement>(null)
   const cloudUploadInputRef = useRef<HTMLInputElement>(null)
-  const [cloudSection, setCloudSection] = useState<'dashboard' | 'files' | 'security' | 'backup' | 'import' | 'favorites' | 'trash' | 'duplicates' | 'expiry' | 'versions' | 'admin'>(window.location.pathname === '/admin' ? 'admin' : 'dashboard')
+  const [cloudSection, setCloudSection] = useState<'dashboard' | 'files' | 'security' | 'backup' | 'import' | 'favorites' | 'trash' | 'duplicates' | 'expiry' | 'versions'>('dashboard')
   const [cloudActionId, setCloudActionId] = useState<string | null>(null)
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null)
   const [folderName, setFolderName] = useState('')
@@ -3094,9 +3095,9 @@ authStorage.clear()
     return (
       <main className="cloud-shell">
         <section className="cloud-card" aria-labelledby="cloud-auth-title">
-          <button className="cloud-back" onClick={onBack}><ArrowLeft size={16} /> Local vault</button>
+          {!admin && <button className="cloud-back" onClick={onBack}><ArrowLeft size={16} /> Local vault</button>}
           <img className="cloud-mark brand-logo" src="/logo-neon.png" alt="" width={40} height={40} />
-          <h1 id="cloud-auth-title">{session ? 'Unlock cloud vault' : 'Sign in to cloud vault'}</h1>
+          <h1 id="cloud-auth-title">{admin ? 'Mili Admin Panel' : session ? 'Unlock cloud vault' : 'Sign in to cloud vault'}</h1>
           <p>{session ? 'Unlock the encryption key on this device. Your cloud password is not sent to the vault API.' : 'Private single-owner account. Public registration is not available here.'}</p>
           {error && <div className="cloud-error" role="alert">{error}</div>}
           {notice && <div className="cloud-notice" role="status" style={{ whiteSpace: 'pre-line' }}>{notice}</div>}
@@ -3166,7 +3167,7 @@ authStorage.clear()
               <textarea id="recovery-credential" value={recoveryCredential} onChange={(event) => setRecoveryCredential(event.target.value)} rows={3} required autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore />
             </>}
             <button className="cloud-primary" type="submit" disabled={busy || (!session && !ownerEmail)}>
-              <LockKeyhole size={16} />{busy ? 'Working…' : passwordResetSession ? 'Set new account password' : session ? recoveryMode ? 'Recover encryption key' : 'Unlock cloud vault' : 'Sign in'}
+              <LockKeyhole size={16} />{busy ? 'Working…' : admin && !passwordResetSession && !recoveryMode ? 'Sign in to Admin' : passwordResetSession ? 'Set new account password' : session ? recoveryMode ? 'Recover encryption key' : 'Unlock cloud vault' : 'Sign in'}
             </button>
           </form>
           <p className="cloud-no-store-note">Your browser may offer to save this password. Ashraful Vault never stores it in this browser. The session stays in memory, or in sessionStorage only if you opted in above, and clears on lock, sign-out, or tab close.</p>
@@ -3175,10 +3176,195 @@ authStorage.clear()
             {recoveryMode ? 'Use account password instead' : 'Recover key with recovery credential'}
           </button>}
           {session && <button className="cloud-text-button" type="button" onClick={() => void signOut()} disabled={busy}>Sign out</button>}
-          {!session && <button type="button" className="ds-button ds-button--secondary" onClick={() => { location.hash = 'guest' }}>Login as guest</button>}
+          {!session && !admin && <button type="button" className="ds-button ds-button--secondary" onClick={() => { location.hash = 'guest' }}>Login as guest</button>}
         </section>
       </main>
     )
+  }
+
+  if (admin) {
+    const toast = (message: string, bad?: boolean) => bad ? setError(message) : setNotice(message)
+    return <AdminPage
+      token={session.access_token}
+      onLock={lockCloudVault}
+      onSignOut={() => void signOut()}
+      files={items.filter((item) => !isSavedSearchMetadata(item.metadata)).map((item) => ({
+        id: item.record.id, name: item.metadata.name, folder: !isFileMetadata(item.metadata),
+        bytes: isFileMetadata(item.metadata) ? item.metadata.bytes : 0, status: item.record.status,
+        created: item.record.created_at, updated: item.record.updated_at, expiry: item.metadata.expiryDate ?? null,
+      }))}
+      messages={<>
+        <Toasts notice={notice} error={error} clearNotice={() => setNotice('')} clearError={() => setError('')} />
+        {progress && <div className="cloud-progress" role="status"><span>Processing encrypted chunks: {progress.done} of {progress.total}</span><progress value={progress.done} max={progress.total || 1} /></div>}
+        {recoveryCodeToSave && <div className="cloud-recovery-box" role="status"><strong>Save your recovery credential now</strong><p>It is shown only during initial setup.</p><code>{recoveryCodeToSave}</code><button type="button" className="ds-button ds-button--ghost" onClick={() => setRecoveryCodeToSave('')}>I saved it</button></div>}
+      </>}
+      guest={<GuestOwnerPanel token={session.access_token} onToast={toast} onImport={importGuestFile} />}
+      security={<>
+          {<section className="cloud-section" aria-labelledby="cloud-security-title">
+            <div className="cloud-heading cloud-page-heading">
+              <div>
+                <p className="cloud-eyebrow">SECURITY</p>
+                <h1 id="cloud-security-title">Security &amp; session</h1>
+                <p>Manage your account password and the in-memory encryption key session.</p>
+              </div>
+            </div>
+            <div className="cloud-settings-grid">
+              <section className="cloud-panel cloud-panel-session">
+                <div className="cloud-panel-heading"><div><h2>Active session</h2><p>Encryption keys stay in memory until you lock or sign out.</p></div><Shield size={19} /></div>
+                <div className="cloud-account-summary">
+                  <Avatar name="Private Cloud" objectUrl={cloudAvatarUrl} size={32} />
+                  <div><strong>Private Cloud</strong><small>Single-owner Vault</small></div>
+                  <span className="ds-badge ds-badge--success">Unlocked</span>
+                </div>
+                <div className="cloud-panel-actions">
+                  <button type="button" className="ds-button ds-button--secondary" onClick={lockCloudVault}><LockKeyhole size={16} />Lock vault</button>
+                  <button type="button" className="ds-button ds-button--danger" onClick={() => void signOut()} disabled={busy}><LogOut size={16} />Sign out</button>
+                </div>
+              </section>
+              <section className="cloud-panel">
+                <div className="cloud-panel-heading"><div><h2>Change password</h2><p>Both authentication and the VMK wrapper change. The VMK and file ciphertext remain unchanged.</p></div><KeyRound size={19} /></div>
+                <form className="cloud-password-form cloud-form" onSubmit={(event) => void changePassword(event)}>
+                  <label htmlFor="current-cloud-password">Current password</label>
+                  <input id="current-cloud-password" className="ds-input" type="password" autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore value={password} onChange={(event) => setPassword(event.target.value)} required />
+                  <label htmlFor="new-cloud-password">New password</label>
+                  <input id="new-cloud-password" className="ds-input" type="password" autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore value={newPassword} onChange={(event) => setNewPassword(event.target.value)} minLength={12} required />
+                  <label htmlFor="confirm-cloud-password">Confirm new password</label>
+                  <input id="confirm-cloud-password" className="ds-input" type="password" autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} minLength={12} required />
+                  <button className="ds-button ds-button--primary" type="submit" disabled={busy}>Change password</button>
+                </form>
+              </section>
+              <section className="cloud-panel">
+                <div className="cloud-panel-heading"><div><h2>Auto-lock</h2><p>Lock the cloud vault after inactivity on this device. Applies only while the cloud vault is unlocked.</p></div></div>
+                <label htmlFor="cloud-auto-lock-minutes">Lock after (minutes)</label>
+                <select
+                  id="cloud-auto-lock-minutes"
+                  className="ds-select"
+                  value={autoLockSettings.inactivityMinutes}
+                  onChange={(event) => {
+                    const next = normalizeCloudAutoLockSettings({
+                      inactivityMinutes: Number(event.target.value),
+                      lockWhenHidden: autoLockSettings.lockWhenHidden,
+                    })
+                    if (next) void updateAutoLockSettings(next)
+                  }}
+                >
+                  {CLOUD_AUTO_LOCK_TIMEOUTS.map((minutes) => (
+                    <option key={minutes} value={minutes}>{minutes} minute(s)</option>
+                  ))}
+                </select>
+                <label className="cloud-settings-toggle">
+                  <span className="cloud-settings-toggle-copy"><strong>Lock when tab is hidden</strong><small>Lock as soon as you switch away from this tab.</small></span>
+                  <input type="checkbox" checked={autoLockSettings.lockWhenHidden} onChange={(event) => void updateAutoLockSettings({ ...autoLockSettings, lockWhenHidden: event.target.checked })} />
+                </label>
+              </section>
+              <section className="cloud-panel">
+                <div className="cloud-panel-heading"><div><h2>Encryption at rest</h2><p>No plaintext or keys are written to cloud storage.</p></div><Shield size={19} /></div>
+                <dl className="cloud-facts">
+                  <div><dt>Content encryption</dt><dd>AES-256-GCM · 4 MiB authenticated chunks</dd></div>
+                  <div><dt>Key derivation</dt><dd>PBKDF2-SHA-256 · 600,000 iterations</dd></div>
+                  <div><dt>Key hierarchy</dt><dd>Account-wrapped VMK · per-file DEK</dd></div>
+                  <div><dt>Previews</dt><dd>Decrypted in memory · object URLs revoked on close, lock, sign-out, or unmount</dd></div>
+                </dl>
+              </section>
+            </div>
+          </section>}
+
+          {<section className="cloud-section" aria-labelledby="cloud-backup-title">
+            <div className="cloud-heading cloud-page-heading">
+              <div>
+                <p className="cloud-eyebrow">RECOVERY</p>
+                <h1 id="cloud-backup-title">Backup &amp; restore</h1>
+                <p>Export or restore an encrypted cloud backup. The backup recovery credential is never stored on the server.</p>
+              </div>
+            </div>
+            <section className="cloud-panel cloud-backup-tools" aria-label="Encrypted cloud backup">
+              <h2>Encrypted cloud backup</h2>
+              <p>Backup files contain encrypted item data and an encrypted manifest. Keep each backup recovery credential separate from its backup file.</p>
+              {!backupRecoveryCode && <form className="cloud-form" onSubmit={(event) => void exportCloudBackup(event)}>
+                <label htmlFor="backup-auth-password">Account password to authorize export</label>
+                <input id="backup-auth-password" className="ds-input" type="password" autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore value={backupPassword} onChange={(event) => setBackupPassword(event.target.value)} minLength={1} required />
+                <button className="ds-button ds-button--primary" type="submit" disabled={busy}><Archive size={16} />Export encrypted backup</button>
+              </form>}
+              {backupRecoveryCode && <div className="cloud-recovery-box">
+                <strong>Backup recovery credential</strong>
+                <p>Save this credential separately from the .avcloud file. Without it, the backup manifest and its VMK wrapper cannot be recovered.</p>
+                <code>{backupRecoveryCode}</code>
+                <div className="cloud-recovery-actions">
+                  <button className="ds-button ds-button--secondary" type="button" onClick={() => {
+                    void navigator.clipboard.writeText(backupRecoveryCode)
+                      .then(() => setNotice('Backup recovery credential copied. Store it separately from the backup file.'))
+                      .catch((cause: unknown) => setError(errorMessage(cause, 'Could not copy recovery credential')))
+                  }}>Copy backup credential</button>
+                  <button className="ds-button ds-button--ghost" type="button" onClick={() => setBackupRecoveryCode('')}>I saved the credential</button>
+                </div>
+              </div>}
+              <form className="cloud-form" onSubmit={(event) => void restoreCloudBackup(event)}>
+                <label htmlFor="cloud-backup-file">Encrypted backup file</label>
+                <input id="cloud-backup-file" className="ds-input cloud-file-input" type="file" accept=".avcloud,application/vnd.ashraful-vault.cloud-backup" onChange={(event) => setBackupFile(event.target.files?.[0] ?? null)} required />
+                <label htmlFor="cloud-backup-code">Backup recovery credential</label>
+                <textarea id="cloud-backup-code" className="ds-textarea" value={backupRestoreCode} onChange={(event) => setBackupRestoreCode(event.target.value)} rows={3} required />
+                <label htmlFor="restore-auth-password">Current account password</label>
+                <input id="restore-auth-password" className="ds-input" type="password" autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore value={backupPassword} onChange={(event) => setBackupPassword(event.target.value)} required />
+                <button className="ds-button ds-button--primary" type="submit" disabled={busy || !backupFile}>Restore to empty cloud vault</button>
+              </form>
+            </section>
+          </section>}
+
+          {<section className="cloud-section" aria-labelledby="cloud-import-title">
+            <div className="cloud-heading cloud-page-heading">
+              <div>
+                <p className="cloud-eyebrow">MIGRATION</p>
+                <h1 id="cloud-import-title">Import local vault</h1>
+                <p>Copy active files and folders from an encrypted local backup. The local vault and backup are never modified.</p>
+              </div>
+            </div>
+            <section className="cloud-panel cloud-backup-tools" aria-label="Import local vault backup">
+              <h2>Copy local vault to cloud</h2>
+              <p>Choose an existing encrypted .avbackup and its recovery key. The backup is decrypted only in this browser, then its active files are encrypted with the cloud vault key and uploaded. This never edits or deletes local vault data; trashed local files are skipped.</p>
+              <form className="cloud-form" onSubmit={(event) => void importLocalBackup(event)}>
+                <label htmlFor="local-vault-backup-file">Encrypted local backup</label>
+                <input id="local-vault-backup-file" className="ds-input cloud-file-input" type="file" accept=".avbackup,application/vnd.ashraful-vault.backup" onChange={(event) => setLocalVaultBackupFile(event.target.files?.[0] ?? null)} required />
+                <label htmlFor="local-vault-recovery-key">Local backup recovery key</label>
+                <textarea id="local-vault-recovery-key" className="ds-textarea" value={localBackupRecoveryKey} onChange={(event) => setLocalBackupRecoveryKey(event.target.value)} rows={3} required />
+                <button className="ds-button ds-button--primary" type="submit" disabled={busy || !localVaultBackupFile}><Upload size={16} />Copy and re-encrypt backup contents</button>
+              </form>
+            </section>
+          </section>}
+        <div className="admin-local"><h2>Local Vault</h2><p>Unlock the vault stored in this browser to manage its settings, backup and restore.</p><LocalSettings /></div>
+      </>}
+      duplicates={<>
+          {<DuplicateCenter busy={busy} groups={(DEMO ? [items.filter((i) => i.record.id === 'demo-4' || i.record.id === 'demo-6')] : duplicateGroups).map((g) => g.map(toDupFile))} possibleGroups={(DEMO ? [] : duplicatePossibleGroups).map((g) => g.map(toDupFile))} files={items.filter((i) => isFileMetadata(i.metadata) && (i.record.status === 'complete' || i.record.status === 'deleting')).map(toDupFile)} onRemove={async (id) => {
+            const item = items.find((i) => i.record.id === id)
+            if (!item) return
+            if (DEMO) setItems((current) => current.filter((i) => i.record.id !== id))
+            else await requestFileDelete(item)
+          }} />}
+          {(
+            <section className="cloud-section" aria-labelledby="cloud-duplicates-title">
+              <div className="cloud-heading cloud-page-heading">
+                <div>
+                  <p className="cloud-eyebrow">DUPLICATES</p>
+                  <h1 id="cloud-duplicates-title">Duplicate detection</h1>
+                  <p>Files with identical content are grouped together. Filenames do not determine duplicates.</p>
+                </div>
+                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                  <button type="button" className="ds-button ds-button--primary" onClick={() => void scanForDuplicates()} disabled={busy || duplicateScanProgress !== null}>Scan for duplicates</button>
+                  {duplicateScanProgress && <button type="button" className="ds-button ds-button--ghost" onClick={cancelDuplicateScan}>Cancel</button>}
+                </div>
+              </div>
+              {duplicateScanProgress && (
+                <div className="cloud-progress" role="status">
+                  <span>Scanning: {duplicateScanProgress.done} of {duplicateScanProgress.total}</span>
+                  <progress value={duplicateScanProgress.done} max={duplicateScanProgress.total || 1} />
+                </div>
+              )}
+              {duplicateGroups.length + duplicatePossibleGroups.length === 0 && duplicateScanProgress === null && (
+                <div className="cloud-empty"><Cloud size={24} /><strong>No duplicate scan yet</strong><span>Run a scan to find identical files.</span></div>
+              )}
+            </section>
+          )}
+      </>}
+    />
   }
 
   return (
@@ -3197,12 +3383,8 @@ authStorage.clear()
             { id: 'files' as const, label: 'Files', icon: Folder },
             { id: 'favorites' as const, label: 'Favorites', icon: Star },
             { id: 'trash' as const, label: 'Trash', icon: Trash2 },
-            { id: 'duplicates' as const, label: 'Duplicates', icon: Search },
             { id: 'expiry' as const, label: 'Expiry', icon: CalendarClock },
             { id: 'versions' as const, label: 'Versions', icon: CalendarClock },
-            { id: 'security' as const, label: 'Security', icon: Shield },
-            { id: 'backup' as const, label: 'Backup & restore', icon: Archive },
-            { id: 'import' as const, label: 'Import local', icon: Upload },
           ]).map((item) => (
             <button
               key={item.id}
@@ -3278,14 +3460,6 @@ authStorage.clear()
         </header>
 
         <div className="cloud-container">
-          {cloudSection === 'admin' && (
-            <section className="cloud-section" aria-labelledby="cloud-admin-title">
-              <div className="cloud-heading cloud-page-heading"><div><p className="cloud-eyebrow">ADMIN</p><h1 id="cloud-admin-title">Admin</h1><p>Basic owner administration. Advanced settings remain in Security.</p></div></div>
-              <GuestOwnerPanel token={session!.access_token} onToast={(message, bad) => bad ? setError(message) : setNotice(message)} onImport={importGuestFile} />
-              <section className="cloud-panel"><h2>Security overview</h2><p>Cloud and local security details will move here in the advanced admin pass.</p></section>
-              <section className="cloud-panel"><h2>Sessions / activity</h2><p>Activity details coming soon.</p></section>
-            </section>
-          )}
           <Toasts notice={notice} error={error} clearNotice={() => { setNotice(''); setUndo(null) }} clearError={() => setError('')}
             undo={cloudKey && undo?.message === notice ? () => { const task = undo.run; setUndo(null); setNotice(''); void task() } : undefined} />
           {cloudDueReminders.length > 0 && (
@@ -3624,36 +3798,6 @@ authStorage.clear()
             </section>
           )}
 
-          {cloudSection === 'duplicates' && <DuplicateCenter busy={busy} groups={(DEMO ? [items.filter((i) => i.record.id === 'demo-4' || i.record.id === 'demo-6')] : duplicateGroups).map((g) => g.map(toDupFile))} possibleGroups={(DEMO ? [] : duplicatePossibleGroups).map((g) => g.map(toDupFile))} files={items.filter((i) => isFileMetadata(i.metadata) && (i.record.status === 'complete' || i.record.status === 'deleting')).map(toDupFile)} onRemove={async (id) => {
-            const item = items.find((i) => i.record.id === id)
-            if (!item) return
-            if (DEMO) setItems((current) => current.filter((i) => i.record.id !== id))
-            else await requestFileDelete(item)
-          }} />}
-          {cloudSection === 'duplicates' && (
-            <section className="cloud-section" aria-labelledby="cloud-duplicates-title">
-              <div className="cloud-heading cloud-page-heading">
-                <div>
-                  <p className="cloud-eyebrow">DUPLICATES</p>
-                  <h1 id="cloud-duplicates-title">Duplicate detection</h1>
-                  <p>Files with identical content are grouped together. Filenames do not determine duplicates.</p>
-                </div>
-                <div style={{ display: 'flex', gap: '0.5rem' }}>
-                  <button type="button" className="ds-button ds-button--primary" onClick={() => void scanForDuplicates()} disabled={busy || duplicateScanProgress !== null}>Scan for duplicates</button>
-                  {duplicateScanProgress && <button type="button" className="ds-button ds-button--ghost" onClick={cancelDuplicateScan}>Cancel</button>}
-                </div>
-              </div>
-              {duplicateScanProgress && (
-                <div className="cloud-progress" role="status">
-                  <span>Scanning: {duplicateScanProgress.done} of {duplicateScanProgress.total}</span>
-                  <progress value={duplicateScanProgress.done} max={duplicateScanProgress.total || 1} />
-                </div>
-              )}
-              {duplicateGroups.length + duplicatePossibleGroups.length === 0 && duplicateScanProgress === null && (
-                <div className="cloud-empty"><Cloud size={24} /><strong>No duplicate scan yet</strong><span>Run a scan to find identical files.</span></div>
-              )}
-            </section>
-          )}
 
           {(cloudSection === 'favorites' || cloudSection === 'trash') && <>
             <div className="cloud-heading cloud-page-heading">
@@ -3749,139 +3893,8 @@ authStorage.clear()
             )}
           </>}
 
-          {cloudSection === 'security' && <section className="cloud-section" aria-labelledby="cloud-security-title">
-            <div className="cloud-heading cloud-page-heading">
-              <div>
-                <p className="cloud-eyebrow">SECURITY</p>
-                <h1 id="cloud-security-title">Security &amp; session</h1>
-                <p>Manage your account password and the in-memory encryption key session.</p>
-              </div>
-            </div>
-            <div className="cloud-settings-grid">
-              <section className="cloud-panel cloud-panel-session">
-                <div className="cloud-panel-heading"><div><h2>Active session</h2><p>Encryption keys stay in memory until you lock or sign out.</p></div><Shield size={19} /></div>
-                <div className="cloud-account-summary">
-                  <Avatar name="Private Cloud" objectUrl={cloudAvatarUrl} size={32} />
-                  <div><strong>Private Cloud</strong><small>Single-owner Vault</small></div>
-                  <span className="ds-badge ds-badge--success">Unlocked</span>
-                </div>
-                <div className="cloud-panel-actions">
-                  <button type="button" className="ds-button ds-button--secondary" onClick={lockCloudVault}><LockKeyhole size={16} />Lock vault</button>
-                  <button type="button" className="ds-button ds-button--danger" onClick={() => void signOut()} disabled={busy}><LogOut size={16} />Sign out</button>
-                </div>
-              </section>
-              <section className="cloud-panel">
-                <div className="cloud-panel-heading"><div><h2>Change password</h2><p>Both authentication and the VMK wrapper change. The VMK and file ciphertext remain unchanged.</p></div><KeyRound size={19} /></div>
-                <form className="cloud-password-form cloud-form" onSubmit={(event) => void changePassword(event)}>
-                  <label htmlFor="current-cloud-password">Current password</label>
-                  <input id="current-cloud-password" className="ds-input" type="password" autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore value={password} onChange={(event) => setPassword(event.target.value)} required />
-                  <label htmlFor="new-cloud-password">New password</label>
-                  <input id="new-cloud-password" className="ds-input" type="password" autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore value={newPassword} onChange={(event) => setNewPassword(event.target.value)} minLength={12} required />
-                  <label htmlFor="confirm-cloud-password">Confirm new password</label>
-                  <input id="confirm-cloud-password" className="ds-input" type="password" autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} minLength={12} required />
-                  <button className="ds-button ds-button--primary" type="submit" disabled={busy}>Change password</button>
-                </form>
-              </section>
-              <section className="cloud-panel">
-                <div className="cloud-panel-heading"><div><h2>Auto-lock</h2><p>Lock the cloud vault after inactivity on this device. Applies only while the cloud vault is unlocked.</p></div></div>
-                <label htmlFor="cloud-auto-lock-minutes">Lock after (minutes)</label>
-                <select
-                  id="cloud-auto-lock-minutes"
-                  className="ds-select"
-                  value={autoLockSettings.inactivityMinutes}
-                  onChange={(event) => {
-                    const next = normalizeCloudAutoLockSettings({
-                      inactivityMinutes: Number(event.target.value),
-                      lockWhenHidden: autoLockSettings.lockWhenHidden,
-                    })
-                    if (next) void updateAutoLockSettings(next)
-                  }}
-                >
-                  {CLOUD_AUTO_LOCK_TIMEOUTS.map((minutes) => (
-                    <option key={minutes} value={minutes}>{minutes} minute(s)</option>
-                  ))}
-                </select>
-                <label className="cloud-settings-toggle">
-                  <span className="cloud-settings-toggle-copy"><strong>Lock when tab is hidden</strong><small>Lock as soon as you switch away from this tab.</small></span>
-                  <input type="checkbox" checked={autoLockSettings.lockWhenHidden} onChange={(event) => void updateAutoLockSettings({ ...autoLockSettings, lockWhenHidden: event.target.checked })} />
-                </label>
-              </section>
-              {session && <GuestOwnerPanel onToast={(message, bad) => bad ? setError(message) : setNotice(message)} token={session.access_token} onImport={importGuestFile} />}
-              <section className="cloud-panel">
-                <div className="cloud-panel-heading"><div><h2>Encryption at rest</h2><p>No plaintext or keys are written to cloud storage.</p></div><Shield size={19} /></div>
-                <dl className="cloud-facts">
-                  <div><dt>Content encryption</dt><dd>AES-256-GCM · 4 MiB authenticated chunks</dd></div>
-                  <div><dt>Key derivation</dt><dd>PBKDF2-SHA-256 · 600,000 iterations</dd></div>
-                  <div><dt>Key hierarchy</dt><dd>Account-wrapped VMK · per-file DEK</dd></div>
-                  <div><dt>Previews</dt><dd>Decrypted in memory · object URLs revoked on close, lock, sign-out, or unmount</dd></div>
-                </dl>
-              </section>
-            </div>
-          </section>}
-
-          {cloudSection === 'backup' && <section className="cloud-section" aria-labelledby="cloud-backup-title">
-            <div className="cloud-heading cloud-page-heading">
-              <div>
-                <p className="cloud-eyebrow">RECOVERY</p>
-                <h1 id="cloud-backup-title">Backup &amp; restore</h1>
-                <p>Export or restore an encrypted cloud backup. The backup recovery credential is never stored on the server.</p>
-              </div>
-            </div>
-            <section className="cloud-panel cloud-backup-tools" aria-label="Encrypted cloud backup">
-              <h2>Encrypted cloud backup</h2>
-              <p>Backup files contain encrypted item data and an encrypted manifest. Keep each backup recovery credential separate from its backup file.</p>
-              {!backupRecoveryCode && <form className="cloud-form" onSubmit={(event) => void exportCloudBackup(event)}>
-                <label htmlFor="backup-auth-password">Account password to authorize export</label>
-                <input id="backup-auth-password" className="ds-input" type="password" autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore value={backupPassword} onChange={(event) => setBackupPassword(event.target.value)} minLength={1} required />
-                <button className="ds-button ds-button--primary" type="submit" disabled={busy}><Archive size={16} />Export encrypted backup</button>
-              </form>}
-              {backupRecoveryCode && <div className="cloud-recovery-box">
-                <strong>Backup recovery credential</strong>
-                <p>Save this credential separately from the .avcloud file. Without it, the backup manifest and its VMK wrapper cannot be recovered.</p>
-                <code>{backupRecoveryCode}</code>
-                <div className="cloud-recovery-actions">
-                  <button className="ds-button ds-button--secondary" type="button" onClick={() => {
-                    void navigator.clipboard.writeText(backupRecoveryCode)
-                      .then(() => setNotice('Backup recovery credential copied. Store it separately from the backup file.'))
-                      .catch((cause: unknown) => setError(errorMessage(cause, 'Could not copy recovery credential')))
-                  }}>Copy backup credential</button>
-                  <button className="ds-button ds-button--ghost" type="button" onClick={() => setBackupRecoveryCode('')}>I saved the credential</button>
-                </div>
-              </div>}
-              <form className="cloud-form" onSubmit={(event) => void restoreCloudBackup(event)}>
-                <label htmlFor="cloud-backup-file">Encrypted backup file</label>
-                <input id="cloud-backup-file" className="ds-input cloud-file-input" type="file" accept=".avcloud,application/vnd.ashraful-vault.cloud-backup" onChange={(event) => setBackupFile(event.target.files?.[0] ?? null)} required />
-                <label htmlFor="cloud-backup-code">Backup recovery credential</label>
-                <textarea id="cloud-backup-code" className="ds-textarea" value={backupRestoreCode} onChange={(event) => setBackupRestoreCode(event.target.value)} rows={3} required />
-                <label htmlFor="restore-auth-password">Current account password</label>
-                <input id="restore-auth-password" className="ds-input" type="password" autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore value={backupPassword} onChange={(event) => setBackupPassword(event.target.value)} required />
-                <button className="ds-button ds-button--primary" type="submit" disabled={busy || !backupFile}>Restore to empty cloud vault</button>
-              </form>
-            </section>
-          </section>}
-
           {cloudSection === 'expiry' && <ExpiryCenter entries={items.map((item) => ({ id: item.record.id, name: item.metadata.name, expiryDate: item.metadata.expiryDate ?? null }))} onOpen={() => setCloudSection('expiry')} onSave={saveExpiry} />}
           {cloudSection === 'versions' && <VersionCenter busy={busy} current={items.filter((item) => isFileMetadata(item.metadata) && item.record.status === 'complete')} previous={versions} onUpload={uploadVersion} onRestore={restoreVersion} onDelete={deleteVersions} onPreview={(item) => void openCloudPreview(item)} onDownload={(item) => void downloadFile(item)} />}
-          {cloudSection === 'import' && <section className="cloud-section" aria-labelledby="cloud-import-title">
-            <div className="cloud-heading cloud-page-heading">
-              <div>
-                <p className="cloud-eyebrow">MIGRATION</p>
-                <h1 id="cloud-import-title">Import local vault</h1>
-                <p>Copy active files and folders from an encrypted local backup. The local vault and backup are never modified.</p>
-              </div>
-            </div>
-            <section className="cloud-panel cloud-backup-tools" aria-label="Import local vault backup">
-              <h2>Copy local vault to cloud</h2>
-              <p>Choose an existing encrypted .avbackup and its recovery key. The backup is decrypted only in this browser, then its active files are encrypted with the cloud vault key and uploaded. This never edits or deletes local vault data; trashed local files are skipped.</p>
-              <form className="cloud-form" onSubmit={(event) => void importLocalBackup(event)}>
-                <label htmlFor="local-vault-backup-file">Encrypted local backup</label>
-                <input id="local-vault-backup-file" className="ds-input cloud-file-input" type="file" accept=".avbackup,application/vnd.ashraful-vault.backup" onChange={(event) => setLocalVaultBackupFile(event.target.files?.[0] ?? null)} required />
-                <label htmlFor="local-vault-recovery-key">Local backup recovery key</label>
-                <textarea id="local-vault-recovery-key" className="ds-textarea" value={localBackupRecoveryKey} onChange={(event) => setLocalBackupRecoveryKey(event.target.value)} rows={3} required />
-                <button className="ds-button ds-button--primary" type="submit" disabled={busy || !localVaultBackupFile}><Upload size={16} />Copy and re-encrypt backup contents</button>
-              </form>
-            </section>
-          </section>}
         </div>
       </section>
 
@@ -3893,10 +3906,6 @@ authStorage.clear()
           { id: 'trash' as const, label: 'Trash', icon: Trash2 },
           { id: 'expiry' as const, label: 'Expiry', icon: CalendarClock },
             { id: 'versions' as const, label: 'Versions', icon: CalendarClock },
-          { id: 'duplicates' as const, label: 'Duplicates', icon: Search },
-          { id: 'security' as const, label: 'Security', icon: Shield },
-          { id: 'backup' as const, label: 'Backup', icon: Archive },
-          { id: 'import' as const, label: 'Import', icon: Upload },
         ]).map((item) => (
           <button key={item.id} type="button" className={cloudSection === item.id ? 'active' : ''} onClick={() => setCloudSection(item.id)} aria-current={cloudSection === item.id ? 'page' : undefined}>
             <item.icon size={18} /><span>{item.label}</span>

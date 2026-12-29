@@ -7,6 +7,9 @@ import App from './App.tsx'
 import './preview.css'
 import './styles/shell.css'
 import { GuestPortal } from './components/GuestPortal'
+import { CloudVault } from './components/CloudVault'
+
+const LocalSettings = () => <App settingsOnly />
 
 // The guest page is a separate tree: none of the owner app is mounted for guests.
 function isGuestRoute() {
@@ -24,7 +27,9 @@ function Root() {
       removeEventListener('popstate', sync)
     }
   }, [])
-  return guest ? <GuestPortal onExit={() => { location.hash = ''; if (location.pathname !== '/') history.replaceState(null, '', '/') }} /> : <App />
+  return guest ? <GuestPortal onExit={() => { location.hash = ''; if (location.pathname !== '/') history.replaceState(null, '', '/') }} /> : /^\/admin\/?$/.test(location.pathname)
+    ? <CloudVault admin localSettings={LocalSettings} onBack={() => undefined} />
+    : <App />
 }
 
 createRoot(document.getElementById('root')!).render(

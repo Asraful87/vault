@@ -75,7 +75,12 @@ async function ownerRoute(request: Request, env: GuestEnv, path: string): Promis
     })
     if (result === 'weak') return fail(400, 'Use 4 to 72 characters for all 5 passwords.')
     if (result === 'nopassword') return fail(400, 'Set 5 guest passwords first.')
+    // guest_configure turns uploads on when it saves PINs, so restore the "off" choice.
+    if (passwords?.length && body.enabled !== true) await db(env, 'rpc/guest_configure', 'POST', { p_enabled: false, p_passwords: null })
     return json({ ok: true })
+  }
+  if (path === 'owner/history' && method === 'GET') {
+    return json(await db(env, 'guest_uploads?status=neq.uploading&select=id,guest_name,file_name,bytes,created_at,status&order=created_at.desc&limit=1000'))
   }
   if (path === 'owner/inbox' && method === 'GET') {
     return json(await db(env, 'guest_uploads?status=eq.ready&select=id,guest_name,file_name,bytes,created_at&order=created_at.desc&limit=500'))
