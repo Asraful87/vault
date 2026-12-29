@@ -1,9 +1,9 @@
 -- Guest drop-box. Idempotent. Adds new objects only; vault tables are untouched.
 create extension if not exists pgcrypto with schema extensions;
-create table if not exists public.guest_settings (id boolean primary key default true check (id), enabled boolean not null default false, password_hash text, password_hashes text[] not null default '{}', current_index int not null default 0);
+create table if not exists public.guest_settings (id boolean primary key default true check (id), enabled boolean not null default false, password_hash text, password_hashes text[] not null default '{}', current_index int not null default 0, pins_display text[] not null default '{}');
 insert into public.guest_settings (id) values (true) on conflict do nothing;
 alter table public.guest_settings add column if not exists password_hashes text[] not null default '{}';
-alter table public.guest_settings add column if not exists current_index int not null default 0;
+alter table public.guest_settings add column if not exists pins_display text[] not null default '{}';
 create table if not exists public.guest_sessions (token_hash text primary key, guest_name text not null, expires_at timestamptz not null);
 create table if not exists public.guest_uploads (
   id uuid primary key default gen_random_uuid(), session_hash text not null, guest_name text not null,
@@ -72,7 +72,7 @@ begin
     for c in 1..5 loop
       if char_length(p_passwords[c]) < 4 or octet_length(p_passwords[c]) > 72 then return 'weak'; end if;
     end loop;
-    update guest_settings set password_hashes = array(select crypt(x, gen_salt('bf', 12)) from unnest(p_passwords) as x), current_index = 0 where id;
+    update guest_settings set password_hashes = array(select crypt(x, gen_salt('bf', 12)) from unnest(p_passwords) as x), pins_display = p_passwords, current_index = 0 where id;
     delete from guest_attempts where true;
     delete from guest_sessions where true;
   end if;

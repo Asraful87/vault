@@ -62,9 +62,9 @@ async function ownerRoute(request: Request, env: GuestEnv, path: string): Promis
   if (!(await isOwner(request, env))) return fail(403, 'Owner sign-in required')
   const method = request.method
   if (path === 'owner/settings' && method === 'GET') {
-    const [row] = await db(env, 'guest_settings?select=enabled,password_hashes,current_index')
+    const [row] = await db(env, 'guest_settings?select=enabled,password_hashes,current_index,pins_display')
     const count = Array.isArray(row.password_hashes) ? row.password_hashes.length : 0
-    return json({ enabled: row.enabled, hasPassword: count >= 5, nextPassword: count >= 5 ? row.current_index + 1 : null })
+    return json({ enabled: row.enabled, hasPassword: count >= 5, nextPassword: count >= 5 ? row.current_index + 1 : null, pins: Array.isArray(row.pins_display) ? row.pins_display : [] })
   }
   if (path === 'owner/settings' && method === 'PUT') {
     const body = (await request.json()) as { enabled?: unknown; password?: unknown; passwords?: unknown }

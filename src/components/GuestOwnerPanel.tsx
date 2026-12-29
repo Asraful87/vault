@@ -5,7 +5,7 @@ export interface GuestInboxItem { id: string; guest_name: string; file_name: str
 const G = '../guest/owner'
 
 export function GuestOwnerPanel({ token, onImport, onToast }: { token: string; onToast: (message: string, bad?: boolean) => void; onImport: (file: File, item: GuestInboxItem) => Promise<void> }) {
-  const [settings, setSettings] = useState({ enabled: false, hasPassword: false, nextPassword: null as number | null })
+  const [settings, setSettings] = useState({ enabled: false, hasPassword: false, nextPassword: null as number | null, pins: [] as string[] })
   const [inbox, setInbox] = useState<GuestInboxItem[]>([])
   const [passwords, setPasswords] = useState(['', '', '', '', ''])
   const [note, setNote] = useState('')
@@ -38,6 +38,16 @@ export function GuestOwnerPanel({ token, onImport, onToast }: { token: string; o
       <div className="cloud-panel-heading"><div><h2>Guest drop-box</h2><p>Share <code>{location.origin}/guest</code> with your password. Guests can only send files.</p></div></div>
       <label className="cloud-toggle"><input type="checkbox" checked={settings.enabled} disabled={busy} onChange={(e) => void run(() => save(e.target.checked), 'Saved')} /> Allow guest uploads</label>
       {settings.nextPassword && <p role="status">Next guest password #{settings.nextPassword}</p>}
+      {settings.pins.length > 0 && (
+        <div>
+          {settings.pins.map((pin, index) => (
+            <div key={index} className={settings.nextPassword === index + 1 ? 'cloud-filter-chip active' : ''}>
+              <span>Password {index + 1}: {pin}</span>
+              <button type="button" className="ds-button ds-button--secondary" onClick={() => void navigator.clipboard.writeText(pin)}>Copy</button>
+            </div>
+          ))}
+        </div>
+      )}
       {passwords.map((value, index) => (
         <input key={index} className="ds-input" type="password" autoComplete="new-password" aria-label={`Guest password ${index + 1}`} placeholder={`Password ${index + 1} (4+ characters)`} value={value} onChange={(e) => setPasswords((current) => current.map((item, i) => i === index ? e.target.value : item))} />
       ))}
