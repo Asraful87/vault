@@ -2252,6 +2252,7 @@ setActiveFolderId(null)
             <div className="auth-assurance"><span><Check size={14} /> AES-256-GCM encryption</span><span><Check size={14} /> Stored only in this browser</span></div>
             {!settingsOnly && <button className="secondary-button cloud-mode-button" type="button" onClick={() => openCloudVault()}><Cloud size={16} />Open cloud vault</button>}
             {!settingsOnly && <button className="button-secondary cloud-mode-button" type="button" onClick={() => { location.hash = 'guest' }}>Login as guest</button>}
+            {!settingsOnly && <button className="button-secondary cloud-mode-button" type="button" onClick={() => { location.hash = 'admin' }}>Admin</button>}
           </section>
           <p className="auth-footnote"><CloudOff size={14} /> Local vault Â· Cloud Vault is separate</p>
         </div>
@@ -2392,6 +2393,7 @@ setActiveFolderId(null)
           <span className="local-status"><span className="status-dot" /> Local &amp; encrypted</span>
           <button className="button-secondary cloud-mode-button" onClick={() => openCloudVault()}><Cloud size={15} />Cloud vault</button>
           <button className="button-secondary cloud-mode-button" type="button" onClick={() => { location.hash = 'guest' }}>Login as guest</button>
+          <button className="button-secondary cloud-mode-button" type="button" onClick={() => { location.hash = 'admin' }}>Admin</button>
           <button className="icon-button lock-button" aria-label="Lock vault" title="Lock vault" onClick={() => lockVault()}><LockKeyhole size={17} /></button>
         </header>
         <div className="local-notice"><CloudOff size={15} /><span>Encrypted on this device</span><i />No cloud sync configured</div>

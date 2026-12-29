@@ -3177,6 +3177,7 @@ authStorage.clear()
           </button>}
           {session && <button className="cloud-text-button" type="button" onClick={() => void signOut()} disabled={busy}>Sign out</button>}
           {!session && !admin && <button type="button" className="ds-button ds-button--secondary" onClick={() => { location.hash = 'guest' }}>Login as guest</button>}
+          {!session && !admin && <button type="button" className="ds-button ds-button--secondary" onClick={() => { location.hash = 'admin' }}>Admin</button>}
         </section>
       </main>
     )

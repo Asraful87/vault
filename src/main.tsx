@@ -12,14 +12,19 @@ import { CloudVault } from './components/CloudVault'
 const LocalSettings = () => <App settingsOnly />
 
 // The guest page is a separate tree: none of the owner app is mounted for guests.
+function isAdminRoute() {
+  return location.hash === '#admin' || location.pathname === '/admin'
+}
+
 function isGuestRoute() {
   return location.hash === '#guest' || location.pathname === '/guest' || location.pathname === '/send'
 }
 
 function Root() {
   const [guest, setGuest] = useState(isGuestRoute())
+  const [admin, setAdmin] = useState(isAdminRoute())
   useEffect(() => {
-    const sync = () => setGuest(isGuestRoute())
+    const sync = () => { setGuest(isGuestRoute()); setAdmin(isAdminRoute()) }
     addEventListener('hashchange', sync)
     addEventListener('popstate', sync)
     return () => {
@@ -27,9 +32,9 @@ function Root() {
       removeEventListener('popstate', sync)
     }
   }, [])
-  return guest ? <GuestPortal onExit={() => { location.hash = ''; if (location.pathname !== '/') history.replaceState(null, '', '/') }} /> : /^\/admin\/?$/.test(location.pathname)
-    ? <CloudVault admin localSettings={LocalSettings} onBack={() => undefined} />
-    : <App />
+  if (guest) return <GuestPortal onExit={() => { location.hash = ''; if (location.pathname !== '/') history.replaceState(null, '', '/') }} />
+  if (admin) return <CloudVault admin localSettings={LocalSettings} onBack={() => { location.hash = '' }} />
+  return <App />
 }
 
 createRoot(document.getElementById('root')!).render(
