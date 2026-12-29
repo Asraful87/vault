@@ -223,7 +223,7 @@ const secondaryNavItems = [
 ]
 
 function App() {
-  const [cloudMode, setCloudMode] = useState(window.location.hash === '#cloud' || (import.meta.env.DEV && new URLSearchParams(window.location.search).has('demo')))
+  const [cloudMode, setCloudMode] = useState(window.location.hash === '#cloud' || window.location.pathname === '/admin' || (import.meta.env.DEV && new URLSearchParams(window.location.search).has('demo')))
   const [locked, setLocked] = useState(true)
   const [passwordVisible, setPasswordVisible] = useState(false)
   const [unlocking, setUnlocking] = useState(false)

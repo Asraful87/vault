@@ -329,7 +329,7 @@ const [authStorage] = useState(() => createCloudAuthController())
   const cloudAvatarStoreRef = useRef<CloudAvatarStore | null>(null)
   const cloudAvatarInputRef = useRef<HTMLInputElement>(null)
   const cloudUploadInputRef = useRef<HTMLInputElement>(null)
-  const [cloudSection, setCloudSection] = useState<'dashboard' | 'files' | 'security' | 'backup' | 'import' | 'favorites' | 'trash' | 'duplicates' | 'expiry' | 'versions'>('dashboard')
+  const [cloudSection, setCloudSection] = useState<'dashboard' | 'files' | 'security' | 'backup' | 'import' | 'favorites' | 'trash' | 'duplicates' | 'expiry' | 'versions' | 'admin'>(window.location.pathname === '/admin' ? 'admin' : 'dashboard')
   const [cloudActionId, setCloudActionId] = useState<string | null>(null)
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null)
   const [folderName, setFolderName] = useState('')
@@ -3278,6 +3278,14 @@ authStorage.clear()
         </header>
 
         <div className="cloud-container">
+          {cloudSection === 'admin' && (
+            <section className="cloud-section" aria-labelledby="cloud-admin-title">
+              <div className="cloud-heading cloud-page-heading"><div><p className="cloud-eyebrow">ADMIN</p><h1 id="cloud-admin-title">Admin</h1><p>Basic owner administration. Advanced settings remain in Security.</p></div></div>
+              <GuestOwnerPanel token={session!.access_token} onToast={(message, bad) => bad ? setError(message) : setNotice(message)} onImport={importGuestFile} />
+              <section className="cloud-panel"><h2>Security overview</h2><p>Cloud and local security details will move here in the advanced admin pass.</p></section>
+              <section className="cloud-panel"><h2>Sessions / activity</h2><p>Activity details coming soon.</p></section>
+            </section>
+          )}
           <Toasts notice={notice} error={error} clearNotice={() => { setNotice(''); setUndo(null) }} clearError={() => setError('')}
             undo={cloudKey && undo?.message === notice ? () => { const task = undo.run; setUndo(null); setNotice(''); void task() } : undefined} />
           {cloudDueReminders.length > 0 && (
