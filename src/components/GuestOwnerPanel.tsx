@@ -5,7 +5,7 @@ import { newPin } from '../lib/admin'
 export interface GuestInboxItem { id: string; guest_name: string; file_name: string; bytes: number; created_at: string }
 const G = '../guest/owner'
 
-export function GuestOwnerPanel({ token, onImport, onToast }: { token: string; onToast: (message: string, bad?: boolean) => void; onImport: (file: File, item: GuestInboxItem) => Promise<void> }) {
+export function GuestOwnerPanel({ token, onImport, onToast, view }: { view: 'upload' | 'inbox'; token: string; onToast: (message: string, bad?: boolean) => void; onImport: (file: File, item: GuestInboxItem) => Promise<void> }) {
   const [settings, setSettings] = useState({ enabled: false, hasPassword: false, nextPassword: null as number | null, pins: [] as string[] })
   const [inbox, setInbox] = useState<GuestInboxItem[]>([])
   const [passwords, setPasswords] = useState(['', '', '', '', ''])
@@ -44,7 +44,9 @@ export function GuestOwnerPanel({ token, onImport, onToast }: { token: string; o
 
   return (
     <section className="cloud-panel">
-      <div className="cloud-panel-heading"><div><h2>Guest drop-box</h2><p>Share <code>{location.origin}/guest</code> with your password. Guests can only send files.</p></div></div>
+      <div className="cloud-panel-heading"><div><h2>{view === 'upload' ? 'Upload and PINs' : 'Inbox and import'}</h2>{view === 'upload' && <p>Share <code>{location.origin}/guest</code> with your password. Guests can only send files.</p>}</div></div>
+      {note && <p role="status">{note}</p>}
+      {view === 'upload' && <>
       <label className="cloud-toggle"><input type="checkbox" checked={settings.enabled} disabled={busy} onChange={(e) => void run(() => save(e.target.checked), 'Saved')} /> Allow guest uploads</label>
       <div className="cloud-panel-actions">
         <button type="button" className="ds-button ds-button--secondary" onClick={() => void run(() => navigator.clipboard.writeText(`${location.origin}/guest`), 'Guest link copied')}>Copy guest link</button>
@@ -62,9 +64,12 @@ export function GuestOwnerPanel({ token, onImport, onToast }: { token: string; o
       <div className="cloud-panel-actions">
         <button type="button" className="ds-button ds-button--secondary" disabled={busy} onClick={() => setPasswords(Array.from({ length: 5 }, newPin))}>Regenerate all</button>
         <button type="button" className="ds-button ds-button--primary" disabled={busy || passwords.some((value) => value.length < 4)} onClick={() => void run(() => save(settings.enabled, passwords), 'PINs saved. Guests must sign in again.')}>Save 5 PINs</button>
+      </div>
+      </>}
+      {view === 'inbox' && <>
+      <div className="cloud-panel-actions">
         <button type="button" className="ds-button ds-button--secondary" disabled={busy} onClick={() => void run(load, '')}>Refresh inbox</button>
       </div>
-      {note && <p role="status">{note}</p>}
       <h3>Inbox ({inbox.length})</h3>
       <p>Files are not virus scanned. Import only from people you trust.</p>
       {inbox.length === 0 && <p className="cv-guest-empty">No files waiting. Share your guest link to receive some.</p>}
@@ -91,6 +96,7 @@ export function GuestOwnerPanel({ token, onImport, onToast }: { token: string; o
           </article>
         )
       })}
+      </>}
     </section>
   )
 }

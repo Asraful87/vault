@@ -3199,8 +3199,8 @@ authStorage.clear()
         {progress && <div className="cloud-progress" role="status"><span>Processing encrypted chunks: {progress.done} of {progress.total}</span><progress value={progress.done} max={progress.total || 1} /></div>}
         {recoveryCodeToSave && <div className="cloud-recovery-box" role="status"><strong>Save your recovery credential now</strong><p>It is shown only during initial setup.</p><code>{recoveryCodeToSave}</code><button type="button" className="ds-button ds-button--ghost" onClick={() => setRecoveryCodeToSave('')}>I saved it</button></div>}
       </>}
-      guest={<GuestOwnerPanel token={session.access_token} onToast={toast} onImport={importGuestFile} />}
-      security={<>
+      guest={(view) => <GuestOwnerPanel view={view} token={session.access_token} onToast={toast} onImport={importGuestFile} />}
+      security={{ session: <>
           {<section className="cloud-section" aria-labelledby="cloud-security-title">
             <div className="cloud-heading cloud-page-heading">
               <div>
@@ -3270,6 +3270,7 @@ authStorage.clear()
             </div>
           </section>}
 
+        </>, backup: <>
           {<section className="cloud-section" aria-labelledby="cloud-backup-title">
             <div className="cloud-heading cloud-page-heading">
               <div>
@@ -3331,8 +3332,7 @@ authStorage.clear()
               </form>
             </section>
           </section>}
-        <div className="admin-local"><h2>Local Vault</h2><p>Unlock the vault stored in this browser to manage its settings, backup and restore.</p><LocalSettings /></div>
-      </>}
+        </>, local: <div className="admin-local"><h2>Local Vault</h2><p>Unlock the vault stored in this browser to manage its settings, backup and restore.</p><LocalSettings /></div> }}
       duplicates={<>
           {<DuplicateCenter busy={busy} groups={(DEMO ? [items.filter((i) => i.record.id === 'demo-4' || i.record.id === 'demo-6')] : duplicateGroups).map((g) => g.map(toDupFile))} possibleGroups={(DEMO ? [] : duplicatePossibleGroups).map((g) => g.map(toDupFile))} files={items.filter((i) => isFileMetadata(i.metadata) && (i.record.status === 'complete' || i.record.status === 'deleting')).map(toDupFile)} onRemove={async (id) => {
             const item = items.find((i) => i.record.id === id)
