@@ -83,9 +83,13 @@ export function ImageViewer({ url, name }: { url: string; name: string }) {
   function handlePointerMove(event: ReactPointerEvent<HTMLDivElement>) {
     const drag = dragRef.current
     if (!drag || drag.pointerId !== event.pointerId) return
+    const stage = stageRef.current
+    const rect = stage?.getBoundingClientRect()
+    const maxX = rect ? ((scale - 1) * rect.width) / 2 : Infinity
+    const maxY = rect ? ((scale - 1) * rect.height) / 2 : Infinity
     setOffset({
-      x: drag.originX + (event.clientX - drag.startX),
-      y: drag.originY + (event.clientY - drag.startY),
+      x: Math.max(-maxX, Math.min(maxX, drag.originX + (event.clientX - drag.startX))),
+      y: Math.max(-maxY, Math.min(maxY, drag.originY + (event.clientY - drag.startY))),
     })
   }
 

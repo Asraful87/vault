@@ -32,6 +32,7 @@ import {
   CalendarClock } from 'lucide-react'
 import { cloudBinary, CLOUD_UNAUTHORIZED_EVENT, CLOUD_LOCK_EVENT, cloudJson, createCloudConfig, fetchCloudConfig, indexCloudItemParent, listCloudFavorites, listCloudItems, listCloudTrashItems, listUnindexedCloudItems, recoverCloudConfig, renameCloudItem, restoreCloudItem, toggleCloudFavorite, trashCloudItem, type CloudApiItem } from '../lib/cloudApi'
 import { createCloudSavedSearch, deleteCloudSavedSearch, isSavedSearchMetadata, loadCloudSavedSearches, type CloudSavedSearch, updateCloudSavedSearch } from '../lib/cloudSavedSearches'
+import { GuestOwnerPanel, type GuestInboxItem } from './GuestOwnerPanel'
 import { requestOwnerPasswordReset, reduceAuthEvent, signInWithOwner, type AuthSessionState, type CloudAuthClient } from '../lib/cloudAuth'
 import {
   clearLegacyCloudAuthStorage,
@@ -1348,6 +1349,7 @@ authStorage.clear()
     id: string,
     migration?: { sourceId: string; fingerprint: string },
     avatarRole?: 'avatar' | 'avatar-pointer',
+    modifiedAt?: string,
   ) {
     if (!session || !cloudKey) throw new Error('Unlock the cloud vault before uploading')
     let uploadStarted = false
@@ -1375,7 +1377,7 @@ authStorage.clear()
             : (file.type || 'application/octet-stream'),
         avatarRole,
         bytes: file.size,
-        modified: new Date().toISOString(),
+        modified: modifiedAt ?? new Date().toISOString(),
         parentId,
         chunkSize: CLOUD_CHUNK_SIZE,
         chunkIvs: ivs.map(encodeBase64),
@@ -1450,6 +1452,33 @@ authStorage.clear()
       setProgress(null)
       setBusy(false)
     }
+  }
+
+  async function importGuestFile(file: File, item: GuestInboxItem) {
+    if (!session || !cloudKey) throw new Error('Unlock the cloud vault before importing')
+    const token = session.access_token
+    const ownerId = session.user.id
+    let list = await loadItems(token, ownerId, cloudKey)
+    const sourceId = `guest:${item.id}`
+    // A retry after a failed cleanup must not import the same file twice.
+    if (list.some((entry) => isFileMetadata(entry.metadata) && entry.metadata.migrationSourceId === sourceId)) return
+    let parentId: string | undefined
+    for (const name of ['Guest uploads', item.guest_name]) {
+      const found = list.find((entry) => isFolderMetadata(entry.metadata) && entry.metadata.name === name && (entry.metadata.parentId ?? undefined) === parentId)
+      if (found) { parentId = found.record.id; continue }
+      const id = crypto.randomUUID()
+      const metadata: CloudFolderMetadata = { kind: 'folder', name, parentId, modified: new Date().toISOString() }
+      const encrypted = await encryptCloudMetadata(cloudKey, ownerId, id, metadata)
+      await cloudJson<void>('items', token, { method: 'POST', body: JSON.stringify({ id, item_kind: 'folder', parent_id: parentId ?? null, ...encrypted }) })
+      parentId = id
+    }
+    try {
+      await uploadCloudFile(file, parentId, crypto.randomUUID(), { sourceId, fingerprint: item.id }, undefined, item.created_at)
+    } finally {
+      setProgress(null)
+    }
+    list = await loadItems(token, ownerId, cloudKey)
+    applyDecryptedItems(list)
   }
 
   async function localMigrationId(sourceId: string, kind: string): Promise<string> {
@@ -3111,6 +3140,7 @@ authStorage.clear()
             {recoveryMode ? 'Use account password instead' : 'Recover key with recovery credential'}
           </button>}
           {session && <button className="cloud-text-button" type="button" onClick={() => void signOut()} disabled={busy}>Sign out</button>}
+          {!session && <button type="button" className="ds-button ds-button--secondary" onClick={() => { location.hash = 'guest' }}>Login as guest</button>}
         </section>
       </main>
     )
@@ -3748,6 +3778,7 @@ authStorage.clear()
                   <input type="checkbox" checked={autoLockSettings.lockWhenHidden} onChange={(event) => void updateAutoLockSettings({ ...autoLockSettings, lockWhenHidden: event.target.checked })} />
                 </label>
               </section>
+              {session && <GuestOwnerPanel token={session.access_token} onImport={importGuestFile} />}
               <section className="cloud-panel">
                 <div className="cloud-panel-heading"><div><h2>Encryption at rest</h2><p>No plaintext or keys are written to cloud storage.</p></div><Shield size={19} /></div>
                 <dl className="cloud-facts">
