@@ -5,7 +5,7 @@ import { clientSummary, expiryAlerts, newPin, timeline, type Upload } from '../s
 const upload = (id: string, status: Upload['status'], at: string): Upload => ({ id, guest_name: 'Sam', file_name: 'a.pdf', bytes: 10, created_at: at, status })
 const file = (id: string, expiry: string | null) => ({ id, name: id, bytes: 1, folder: false, status: 'complete', created: '2026-01-01', updated: '2026-01-01', expiry })
 
-test('PINs are six digits', () => assert.match(newPin(), /^\d{6}$/))
+test('PINs are four digits', () => assert.match(newPin(), /^\d{4}$/))
 test('client summary counts all and waiting uploads', () => {
   assert.deepEqual(clientSummary([upload('1', 'ready', '2026-01-02'), upload('2', 'removed', '2026-01-03')]), [{ name: 'Sam', files: 2, waiting: 1, bytes: 20, last: '2026-01-03' }])
 })

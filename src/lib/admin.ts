@@ -2,7 +2,7 @@ export interface Upload { id: string; guest_name: string; file_name: string; byt
 export interface AdminFile { id: string; name: string; bytes: number; folder: boolean; status: string; created: string; updated: string; expiry: string | null }
 
 export function newPin(): string {
-  return String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, '0')
+  return String(crypto.getRandomValues(new Uint32Array(1))[0] % 10_000).padStart(4, '0')
 }
 
 export function clientSummary(uploads: readonly Upload[]) {
