@@ -5,7 +5,6 @@ import {
   ArrowLeft,
   ChevronRight,
   Cloud,
-  Download,
   Eye,
   EyeOff,
   FileText,
@@ -109,6 +108,9 @@ import type { ReminderState } from '../lib/localVault'
 import { Modal } from './Modal'
 import { TransferFromLocalPanel } from './TransferFromLocalPanel'
 import { FileTypeIcon } from './FileTypeIcon'
+import { Toasts } from './Toasts'
+import { RowMenu } from './RowMenu'
+import '../vault-polish.css'
 import { PreviewDialog } from './preview/PreviewDialog'
 import { KeywordDialog } from './search/KeywordDialog'
 import { SearchResultsPanel } from './search/SearchResultsPanel'
@@ -359,6 +361,9 @@ const [authStorage] = useState(() => createCloudAuthController())
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [undo, setUndo] = useState<{ message: string; run: () => Promise<unknown> } | null>(null)
+  const [selectMode, setSelectMode] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
   const [preview, setPreview] = useState<{ request: PreviewRequest; item: DecryptedItem } | null>(null)
   const [previewSession] = useState(() => new PreviewSessionHandle())
   const previewOpenRef = useRef(0)
@@ -1006,10 +1011,35 @@ authStorage.clear()
     setError('')
     try {
       applyDecryptedItems(await loadItems(session.access_token, session.user.id, cloudKey))
+      return true
     } catch (cause) {
       setError(errorMessage(cause, 'Could not refresh cloud files'))
+      return false
     } finally {
       setBusy(false)
+    }
+  }
+
+  async function manualRefresh() {
+    setRefreshing(true)
+    setNotice('')
+    if (await refresh()) setNotice('Vault is up to date')
+    setRefreshing(false)
+  }
+
+  async function renameItem(item: DecryptedItem, name: string, isUndo = false) {
+    if (!session || !cloudKey) return
+    setError('')
+    try {
+      const metadata: CloudMetadata = { ...item.metadata, name, modified: new Date().toISOString() }
+      const encrypted = await encryptCloudMetadata(cloudKey, session.user.id, item.record.id, metadata)
+      await renameCloudItem(session.access_token, item.record.id, encrypted.encrypted_metadata, encrypted.metadata_iv)
+      if (!await refresh()) return
+      const message = isUndo ? 'Rename undone' : 'Renamed'
+      setNotice(message)
+      setUndo(isUndo ? null : { message, run: () => renameItem({ record: item.record, metadata }, item.metadata.name, true) })
+    } catch (cause) {
+      setError(errorMessage(cause, 'Could not rename the item'))
     }
   }
 
@@ -1291,6 +1321,8 @@ authStorage.clear()
     try {
       await trashCloudItem(session.access_token, item.record.id)
       await refresh()
+      setNotice('Moved to trash')
+      setUndo({ message: 'Moved to trash', run: async () => { await restoreFromTrash(item); setNotice('Restored') } })
     } catch (cause) {
       setError(errorMessage(cause, 'Could not move the item to trash'))
     }
@@ -1446,6 +1478,7 @@ authStorage.clear()
         await uploadCloudFile(file, activeFolderId ?? undefined, crypto.randomUUID())
       }
       applyDecryptedItems(await loadItems(session.access_token, session.user.id, cloudKey))
+      setNotice(files.length === 1 ? 'File uploaded' : `${files.length} files uploaded`)
     } catch (cause) {
       setError(errorMessage(cause, 'Could not upload cloud file'))
     } finally {
@@ -1808,6 +1841,7 @@ authStorage.clear()
     setError('')
     try {
       await requestFileDelete(item)
+      setNotice('File deleted')
     } catch (cause) {
       const deletionError = errorMessage(cause, 'Could not delete the cloud file')
       try {
@@ -1835,6 +1869,7 @@ authStorage.clear()
     try {
       await cloudJson<void>(`items/${item.record.id}`, session.access_token, { method: 'DELETE' })
       setItems((current) => current.filter((entry) => entry.record.id !== item.record.id))
+      setNotice('Folder deleted')
     } catch (cause) {
       setError(errorMessage(cause, 'Could not delete the cloud folder'))
     } finally {
@@ -3232,14 +3267,19 @@ authStorage.clear()
             {searchQuery && <button type="button" className="search-clear" onClick={clearCloudQuery} aria-label="Clear search" disabled={!cloudSearchEligible}><X size={15} /></button>}
           </label>
           <div className="cloud-topbar-actions">
-            <button type="button" className="ds-button ds-button--secondary cloud-topbar-button" onClick={() => void refresh()} disabled={busy} aria-label="Refresh cloud items"><RefreshCw size={16} /><span>Refresh</span></button>
+            {cloudSection === 'dashboard' && (
+                <button type="button" className="cv-dash-avatar" onClick={() => cloudAvatarInputRef.current?.click()} aria-label="Change profile picture">
+                  <Avatar name="Ashraful" objectUrl={cloudAvatarUrl} size={32} />
+                </button>
+            )}
+            <button type="button" className="ds-button ds-button--secondary cloud-topbar-button" onClick={() => void manualRefresh()} disabled={busy || refreshing} aria-busy={refreshing} aria-label="Refresh cloud items"><RefreshCw size={16} className={refreshing ? 'cv-spin' : undefined} /><span>Refresh</span></button>
             <button type="button" className="ds-button ds-button--secondary cloud-topbar-button" onClick={() => void signOut()} disabled={busy}><LogOut size={16} /><span>Sign out</span></button>
           </div>
         </header>
 
         <div className="cloud-container">
-          {error && <div className="cloud-error" role="alert">{error}</div>}
-          {notice && <div className="cloud-notice" role="status" style={{ whiteSpace: 'pre-line' }}>{notice}</div>}
+          <Toasts notice={notice} error={error} clearNotice={() => { setNotice(''); setUndo(null) }} clearError={() => setError('')}
+            undo={cloudKey && undo?.message === notice ? () => { const task = undo.run; setUndo(null); setNotice(''); void task() } : undefined} />
           {cloudDueReminders.length > 0 && (
             <div className="cloud-notice" role="region" aria-label="Document expiry reminders" style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
               <strong style={{ fontSize: '0.8rem' }}>Expiry reminders (session-only)</strong>
@@ -3455,7 +3495,7 @@ authStorage.clear()
                     <button type="button" className="ds-button ds-button--secondary" onClick={() => void saveCloudSearch()} disabled={!cloudSearchNameDraft.trim() || !session || !cloudKey}>Save</button>
                   </div>
                 </div>
-                <button type="button" className="ds-button ds-button--secondary" onClick={selectAllVisible}>Select all visible</button>
+                <button type="button" className="ds-button ds-button--secondary" aria-pressed={selectMode} onClick={() => { if (selectMode) clearSelected(); setSelectMode(!selectMode) }}>{selectMode ? 'Done' : 'Select'}</button>
               </div>
             </div>
             {selectedIds.size > 0 && (
@@ -3474,39 +3514,30 @@ authStorage.clear()
               </div>
             )}
 
-            <section className={`cloud-list ${viewMode === 'grid' ? 'cloud-grid' : 'cloud-list-table'}`} aria-label="Cloud files and folders">
+            <section className={`cloud-list ${viewMode === 'grid' ? 'cloud-grid' : 'cloud-list-table'}${selectMode || selectedIds.size > 0 ? ' cv-selecting' : ''}`} aria-label="Cloud files and folders">
               {visibleFolders.map((item) => isFolderMetadata(item.metadata) && (
                 <article className="cloud-row cloud-folder-row" key={item.record.id}>
                   <span className="cloud-row-icon-wrap">
                     <label className="cloud-row-select">
                       <input type="checkbox" checked={selectedIds.has(item.record.id)} onChange={() => toggleSelected(item.record.id)} aria-label={`Select ${item.metadata.name}`} />
                     </label>
-                    <button type="button" className="cloud-folder-open" onClick={() => setActiveFolderId(item.record.id)}>
+                    <button type="button" className="cloud-folder-open" onClick={() => selectMode || selectedIds.size > 0 ? toggleSelected(item.record.id) : setActiveFolderId(item.record.id)}>
                     <span className="cloud-row-icon cloud-folder-icon"><Folder size={18} /></span>
-                    <span className="cloud-row-copy"><strong>{item.metadata.name}</strong>{(item.metadata.tags ?? []).map((tag) => <span key={tag} className="cloud-tag-chip" onClick={(event) => { event.stopPropagation(); void toggleCloudTag(item, tag) }} title={`Remove ${tag}`}>{tag}</span>)}<small>Folder · {formatDate(item.metadata.modified)}</small></span>
+                    <span className="cloud-row-copy"><strong>{item.metadata.name}</strong>{(item.metadata.tags ?? []).map((tag) => <span key={tag} className="cloud-tag-chip">{tag}</span>)}<small>{item.metadata.pinned === true && <Pin size={11} aria-label="Pinned" />}{favoriteIds.has(item.record.id) && <Star size={11} aria-label="Favorite" />}Folder · {formatDate(item.metadata.modified)}</small></span>
                     <span className="cloud-row-action">Open <ChevronRight size={14} /></span>
                   </button>
                   </span>
-                  <div className="cloud-row-actions">
-                    <button type="button" className="cloud-icon-action" onClick={() => beginCloudKeywords(item)} aria-label={`Edit search keywords for ${item.metadata.name}`} title="Add or edit search keywords"><Tag size={17} /></button>
-                    <button type="button" className="cloud-icon-action" onClick={() => void toggleCloudPin(item)} disabled={busy} aria-label={item.metadata.pinned === true ? `Unpin ${item.metadata.name}` : `Pin ${item.metadata.name}`} title={item.metadata.pinned === true ? 'Unpin' : 'Pin'}><Pin size={17} /></button>
-                    <button type="button" className="cloud-icon-action" onClick={() => toggleFavorite(item)} disabled={busy} aria-label={favoriteIds.has(item.record.id) ? `Remove ${item.metadata.name} from favorites` : `Add ${item.metadata.name} to favorites`} title={favoriteIds.has(item.record.id) ? 'Remove from favorites' : 'Add to favorites'}><Star size={17} /></button>
-                    <button type="button" className="cloud-icon-action" onClick={() => void downloadFolderZip(item)} disabled={busy} aria-label={`Download folder ${item.metadata.name} as ZIP`} title={`Download ${item.metadata.name} as ZIP`}><Archive size={17} /></button>
-<button type="button" className="cloud-icon-action danger" onClick={() => void deleteFolder(item)} disabled={busy} aria-label={`Delete folder ${item.metadata.name}`} title="Delete empty folder"><Trash2 size={17} /></button>
-                    </div>
-                    <button type="button" className="cloud-row-more" aria-label={`Actions for ${item.metadata.name}`} aria-haspopup="menu" aria-expanded={cloudActionId === item.record.id} onClick={() => setCloudActionId((current) => current === item.record.id ? null : item.record.id)}><MoreHorizontal size={18} /></button>
+                  <button type="button" className="cloud-row-more" aria-label={`Actions for ${item.metadata.name}`} aria-haspopup="menu" aria-expanded={cloudActionId === item.record.id} onClick={() => setCloudActionId((current) => current === item.record.id ? null : item.record.id)}><MoreHorizontal size={18} /></button>
                     {cloudActionId === item.record.id && (
-                      <div className="cloud-row-menu" role="menu" aria-label={`Actions for ${item.metadata.name}`}>
-                        <button type="button" role="menuitem" onClick={() => { setCloudActionId(null); beginCloudKeywords(item) }}>Add or edit keywords</button>
-                        <button type="button" role="menuitem" onClick={() => { setCloudActionId(null); void toggleCloudPin(item) }} aria-label={item.metadata.pinned === true ? `Unpin ${item.metadata.name}` : `Pin ${item.metadata.name}`}>{item.metadata.pinned === true ? 'Unpin' : 'Pin'}</button>
-                        <button type="button" role="menuitem" onClick={() => { setCloudActionId(null); void downloadFolderZip(item) }}>Download as ZIP</button>
-                        <button type="button" role="menuitem" className="danger" onClick={() => { setCloudActionId(null); void deleteFolder(item) }}>Delete empty folder</button>
-                      </div>
+                      <RowMenu name={item.metadata.name} tags={item.metadata.tags ?? []} pinned={item.metadata.pinned === true} starred={favoriteIds.has(item.record.id)} busy={busy}
+                        onClose={() => setCloudActionId(null)} onPin={() => void toggleCloudPin(item)} onStar={() => void toggleFavorite(item)}
+                        onTag={(tag) => void toggleCloudTag(item, tag)} onRename={(name) => void renameItem(item, name)} onKeywords={() => beginCloudKeywords(item)}
+                        downloadLabel="Download as ZIP" onDownload={() => void downloadFolderZip(item)} deleteLabel="Delete empty folder" onDelete={() => void deleteFolder(item)} />
                     )}
                   </article>
                 ))}
               {visibleFiles.map((item) => isFileMetadata(item.metadata) && (
-                <article className="cloud-row cloud-file-row" key={item.record.id} data-type={isFileMetadata(item.metadata) ? item.metadata.type.split('/')[0] : undefined} onClick={(event) => { if (event.target instanceof Element && event.target.closest('.cloud-row-actions, .cloud-row-more, .cloud-row-menu, .cloud-row-select')) return; openCloudPreview(item) }}>
+                <article className="cloud-row cloud-file-row" key={item.record.id} data-type={isFileMetadata(item.metadata) ? item.metadata.type.split('/')[0] : undefined} onClick={(event) => { if (event.target instanceof Element && event.target.closest('.cloud-row-actions, .cloud-row-more, .cloud-row-menu, .cloud-row-select')) return; if (selectMode || selectedIds.size > 0) toggleSelected(item.record.id); else openCloudPreview(item) }}>
                   <span className="cloud-row-icon-wrap">
                     <label className="cloud-row-select">
                       <input type="checkbox" checked={selectedIds.has(item.record.id)} onChange={() => toggleSelected(item.record.id)} aria-label={`Select ${item.metadata.name}`} />
@@ -3516,30 +3547,19 @@ authStorage.clear()
                     </span>
                     </span>
                   <span className="cloud-row-copy">
-                    <strong>{item.metadata.name}</strong>{(item.metadata.tags ?? []).map((tag) => <span key={tag} className="cloud-tag-chip" onClick={(event) => { event.stopPropagation(); void toggleCloudTag(item, tag) }} title={`Remove ${tag}`}>{tag}</span>)}
+                    <strong>{item.metadata.name}</strong>{(item.metadata.tags ?? []).map((tag) => <span key={tag} className="cloud-tag-chip">{tag}</span>)}
                     {item.metadata.expiryDate ? (() => {
                       const status = getExpiryStatus(item.metadata.expiryDate)
                       return <span className="cloud-expiry-chip" style={{ marginLeft: '0.35rem', fontSize: '0.7rem', color: status === 'expired' ? '#f87171' : status === 'today' ? '#fbbf24' : '#60a5fa' }}>{status === 'expired' ? 'Expired' : getExpiryLabel(status, daysUntilExpiry(item.metadata.expiryDate))}</span>
                     })() : null}
-                    <small>{item.record.status === 'deleting' ? 'Deletion pending · retry to finish' : `${formatBytes(item.metadata.bytes)} · ${formatDate(item.metadata.modified)}`}</small>
+                    <small>{item.metadata.pinned === true && <Pin size={11} aria-label="Pinned" />}{favoriteIds.has(item.record.id) && <Star size={11} aria-label="Favorite" />}{item.record.status === 'deleting' ? 'Deletion pending · retry to finish' : `${formatBytes(item.metadata.bytes)} · ${formatDate(item.metadata.modified)}`}</small>
                   </span>
-                  <div className="cloud-row-actions">
-                    <button type="button" className="cloud-icon-action" onClick={() => beginCloudKeywords(item)} aria-label={`Edit search keywords for ${item.metadata.name}`} title="Add or edit search keywords"><Tag size={17} /></button>
-                    <button type="button" className="cloud-icon-action" onClick={() => void toggleCloudPin(item)} disabled={busy} aria-label={item.metadata.pinned === true ? `Unpin ${item.metadata.name}` : `Pin ${item.metadata.name}`} title={item.metadata.pinned === true ? 'Unpin' : 'Pin'}><Pin size={17} /></button>
-                    <button type="button" className="cloud-icon-action" onClick={() => void toggleFavorite(item)} disabled={busy} aria-label={favoriteIds.has(item.record.id) ? `Remove ${item.metadata.name} from favorites` : `Add ${item.metadata.name} to favorites`} title={favoriteIds.has(item.record.id) ? 'Remove from favorites' : 'Add to favorites'}><Star size={17} /></button>
-                    {item.record.status === 'complete' && <button type="button" className="cloud-icon-action" onClick={() => void downloadFile(item)} disabled={busy} aria-label={`Download ${item.metadata.name}`} title={`Download ${item.metadata.name}`}><Download size={17} /></button>}
-<button type="button" className="cloud-icon-action danger" onClick={() => void deleteFile(item)} disabled={busy} aria-label={item.record.status === 'deleting' ? `Retry deletion of ${item.metadata.name}` : `Delete ${item.metadata.name}`} title={item.record.status === 'deleting' ? 'Retry pending deletion' : 'Delete file'}><Trash2 size={17} /></button>
-                    </div>
-                    <button type="button" className="cloud-row-more" aria-label={`Actions for ${item.metadata.name}`} aria-haspopup="menu" aria-expanded={cloudActionId === item.record.id} onClick={() => setCloudActionId((current) => current === item.record.id ? null : item.record.id)}><MoreHorizontal size={18} /></button>
+                  <button type="button" className="cloud-row-more" aria-label={`Actions for ${item.metadata.name}`} aria-haspopup="menu" aria-expanded={cloudActionId === item.record.id} onClick={() => setCloudActionId((current) => current === item.record.id ? null : item.record.id)}><MoreHorizontal size={18} /></button>
                     {cloudActionId === item.record.id && (
-                      <div className="cloud-row-menu" role="menu" aria-label={`Actions for ${item.metadata.name}`}>
-                        <button type="button" role="menuitem" onClick={() => { setCloudActionId(null); beginCloudKeywords(item) }}>Add or edit keywords</button>
-                        <button type="button" role="menuitem" onClick={() => { setCloudActionId(null); void toggleCloudPin(item) }} aria-label={item.metadata.pinned === true ? `Unpin ${item.metadata.name}` : `Pin ${item.metadata.name}`}>{item.metadata.pinned === true ? 'Unpin' : 'Pin'}</button>
-                        <button type="button" role="menuitem" onClick={() => { setCloudActionId(null); void toggleFavorite(item) }} aria-label={favoriteIds.has(item.record.id) ? `Remove ${item.metadata.name} from favorites` : `Add ${item.metadata.name} to favorites`}>{favoriteIds.has(item.record.id) ? 'Remove from favorites' : 'Add to favorites'}</button>
-                        <button type="button" role="menuitem" onClick={() => { setCloudActionId(null); openCloudPreview(item) }}>Preview</button>
-                        <button type="button" role="menuitem" onClick={() => { setCloudActionId(null); void downloadFile(item) }}>Download</button>
-                        <button type="button" role="menuitem" className="danger" onClick={() => { setCloudActionId(null); void deleteFile(item) }}>{item.record.status === 'deleting' ? 'Retry deletion' : 'Delete'}</button>
-                      </div>
+                      <RowMenu name={item.metadata.name} tags={item.metadata.tags ?? []} pinned={item.metadata.pinned === true} starred={favoriteIds.has(item.record.id)} busy={busy}
+                        onClose={() => setCloudActionId(null)} onPin={() => void toggleCloudPin(item)} onStar={() => void toggleFavorite(item)}
+                        onTag={(tag) => void toggleCloudTag(item, tag)} onRename={(name) => void renameItem(item, name)} onKeywords={() => beginCloudKeywords(item)}
+                        downloadLabel="Download" onDownload={item.record.status === 'complete' ? () => void downloadFile(item) : undefined} onPreview={() => openCloudPreview(item)} deleteLabel={item.record.status === 'deleting' ? 'Retry deletion' : 'Delete'} onDelete={() => void deleteFile(item)} />
                     )}
                   </article>
                 ))}
@@ -3778,7 +3798,7 @@ authStorage.clear()
                   <input type="checkbox" checked={autoLockSettings.lockWhenHidden} onChange={(event) => void updateAutoLockSettings({ ...autoLockSettings, lockWhenHidden: event.target.checked })} />
                 </label>
               </section>
-              {session && <GuestOwnerPanel token={session.access_token} onImport={importGuestFile} />}
+              {session && <GuestOwnerPanel onToast={(message, bad) => bad ? setError(message) : setNotice(message)} token={session.access_token} onImport={importGuestFile} />}
               <section className="cloud-panel">
                 <div className="cloud-panel-heading"><div><h2>Encryption at rest</h2><p>No plaintext or keys are written to cloud storage.</p></div><Shield size={19} /></div>
                 <dl className="cloud-facts">

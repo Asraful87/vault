@@ -7,10 +7,23 @@ binding = "VAULT_BUCKET"
 bucket_name = "ashraful-vault-dev"
 preview_bucket_name = "ashraful-vault-dev"
 
+[[r2_buckets]]
+binding = "GUEST_BUCKET"
+bucket_name = "ashraful-guest-dev"
+preview_bucket_name = "ashraful-guest-dev"
+
 [[env.preview.r2_buckets]]
 binding = "VAULT_BUCKET"
 bucket_name = "ashraful-vault-dev"
 
+[[env.preview.r2_buckets]]
+binding = "GUEST_BUCKET"
+bucket_name = "ashraful-guest-dev"
+
 [[env.production.r2_buckets]]
 binding = "VAULT_BUCKET"
 bucket_name = "ashraful-vault-prod"
+
+[[env.production.r2_buckets]]
+binding = "GUEST_BUCKET"
+bucket_name = "ashraful-guest-prod"

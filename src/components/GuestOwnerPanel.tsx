@@ -4,7 +4,7 @@ import { cloudBinary, cloudJson } from '../lib/cloudApi'
 export interface GuestInboxItem { id: string; guest_name: string; file_name: string; bytes: number; created_at: string }
 const G = '../guest/owner'
 
-export function GuestOwnerPanel({ token, onImport }: { token: string; onImport: (file: File, item: GuestInboxItem) => Promise<void> }) {
+export function GuestOwnerPanel({ token, onImport, onToast }: { token: string; onToast: (message: string, bad?: boolean) => void; onImport: (file: File, item: GuestInboxItem) => Promise<void> }) {
   const [settings, setSettings] = useState({ enabled: false, hasPassword: false, nextPassword: null as number | null })
   const [inbox, setInbox] = useState<GuestInboxItem[]>([])
   const [passwords, setPasswords] = useState(['', '', '', '', ''])
@@ -18,9 +18,10 @@ export function GuestOwnerPanel({ token, onImport }: { token: string; onImport: 
   }
   async function run(action: () => Promise<unknown>, success: string) {
     setBusy(true); setNote('')
-    try { await action(); setNote(success) } catch (cause) { setNote(cause instanceof Error ? cause.message : 'Something went wrong') }
+    try { await action(); if (success) onToast(success) } catch (cause) { onToast(cause instanceof Error ? cause.message : 'Something went wrong', true) }
     await load().catch(() => undefined)
     setBusy(false)
+    setConfirmId('')
   }
   useEffect(() => { void load().catch(() => setNote('Guest drop-box is not available yet.')) }, [token])
 
@@ -47,22 +48,30 @@ export function GuestOwnerPanel({ token, onImport }: { token: string; onImport: 
       {note && <p role="status">{note}</p>}
       <h3>Inbox ({inbox.length})</h3>
       <p>Files are not virus scanned. Import only from people you trust.</p>
-      {Array.from(new Map(inbox.map((item) => [item.guest_name, inbox.filter((entry) => entry.guest_name === item.guest_name)])).entries()).map(([guest, items]) => (
-        <div key={guest} className="cloud-panel">
-          <div className="cloud-panel-heading"><div><h3>{guest} ({items.length})</h3></div>
-            <button type="button" className="ds-button ds-button--secondary" disabled={busy} onClick={() => void run(async () => {
-              for (const item of items) await importOne(item)
-            }, `Imported ${items.length} file(s) from ${guest}`)}>Import all from this guest</button>
-          </div>
-          {items.map((item) => (
-            <div key={item.id} className="cloud-panel-actions">
-              <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>{item.file_name} · {new Date(item.created_at).toLocaleString()} · {(item.bytes / 1048576).toFixed(1)} MB</span>
-              <button type="button" className="ds-button ds-button--secondary" disabled={busy} onClick={() => void run(() => importOne(item), 'Imported and encrypted')}>Import</button>
-              <button type="button" className="ds-button ds-button--danger" disabled={busy} onClick={() => confirmId === item.id ? void run(() => cloudJson(`${G}/files/${item.id}`, token, { method: 'DELETE' }), 'Removed') : setConfirmId(item.id)}>{confirmId === item.id ? 'Tap again to remove' : 'Remove'}</button>
-            </div>
-          ))}
-        </div>
-      ))}
+      {inbox.length === 0 && <p className="cv-guest-empty">No files waiting. Share your guest link to receive some.</p>}
+      {Array.from(new Set(inbox.map((item) => item.guest_name))).map((guest) => {
+        const items = inbox.filter((entry) => entry.guest_name === guest)
+        return (
+          <article key={guest} className="cv-guest">
+            <header>
+              <span className="cv-guest-initial" aria-hidden="true">{guest.slice(0, 1).toUpperCase()}</span>
+              <div><h4>{guest}</h4><small>{items.length} file(s) · {(items.reduce((sum, item) => sum + item.bytes, 0) / 1048576).toFixed(1)} MB</small></div>
+              <button type="button" className="ds-button cv-guest-all" disabled={busy} onClick={() => void run(async () => {
+                for (const item of items) await importOne(item)
+              }, `Imported ${items.length} file(s) from ${guest}`)}>Import all from this guest</button>
+            </header>
+            <ul>
+              {items.map((item) => (
+                <li key={item.id}>
+                  <div><strong>{item.file_name}</strong><small>{(item.bytes / 1048576).toFixed(1)} MB · {new Date(item.created_at).toLocaleString()}</small></div>
+                  <button type="button" className="ds-button ds-button--secondary" disabled={busy} onClick={() => void run(() => importOne(item), 'File imported and encrypted')}>Import</button>
+                  <button type="button" className="ds-button ds-button--danger" disabled={busy} onClick={() => confirmId === item.id ? void run(() => cloudJson(`${G}/files/${item.id}`, token, { method: 'DELETE' }), 'Guest file removed') : setConfirmId(item.id)}>{confirmId === item.id ? 'Tap again' : 'Remove'}</button>
+                </li>
+              ))}
+            </ul>
+          </article>
+        )
+      })}
     </section>
   )
 }
