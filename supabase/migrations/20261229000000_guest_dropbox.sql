@@ -72,13 +72,14 @@ begin
     for c in 1..5 loop
       if char_length(p_passwords[c]) < 4 or octet_length(p_passwords[c]) > 72 then return 'weak'; end if;
     end loop;
-    update guest_settings set password_hashes = array(select crypt(x, gen_salt('bf', 12)) from unnest(p_passwords) as x), pins_display = p_passwords, current_index = 0 where id;
+    update guest_settings set password_hashes = array(select crypt(x, gen_salt('bf', 12)) from unnest(p_passwords) as x), pins_display = p_passwords, current_index = 0, enabled = true where id;
     delete from guest_attempts where true;
     delete from guest_sessions where true;
+    return 'ok';
   end if;
   if p_enabled and (select coalesce(array_length(password_hashes,1),0) < 5 from guest_settings) then return 'nopassword'; end if;
-  update guest_settings set enabled = (p_enabled or (select coalesce(array_length(password_hashes,1),0) >= 5 from guest_settings)) where id;
-  if p_passwords is not null or not p_enabled then delete from guest_sessions where true; end if;
+  update guest_settings set enabled = p_enabled where id;
+  if not p_enabled then delete from guest_sessions where true; end if;
   return 'ok';
 end $$;
 
