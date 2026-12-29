@@ -361,16 +361,6 @@ const [authStorage] = useState(() => createCloudAuthController())
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [guestNextPin, setGuestNextPin] = useState('')
-  useEffect(() => {
-    if (!session?.access_token) { setGuestNextPin(''); return }
-    fetch('/api/guest/owner/settings', { headers: { Authorization: `Bearer ${session.access_token}` } })
-      .then((response) => response.ok ? response.json() : null)
-      .then((data) => {
-        if (data && Array.isArray(data.pins) && typeof data.nextPassword === 'number') setGuestNextPin(data.pins[data.nextPassword - 1] ?? '')
-      })
-      .catch(() => setGuestNextPin(''))
-  }, [session?.access_token])
   const [undo, setUndo] = useState<{ message: string; run: () => Promise<unknown> } | null>(null)
   const [selectMode, setSelectMode] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
@@ -3282,7 +3272,6 @@ authStorage.clear()
                   <Avatar name="Ashraful" objectUrl={cloudAvatarUrl} size={32} />
                 </button>
             )}
-            {guestNextPin && <button type="button" className="ds-button ds-button--secondary cloud-topbar-button" onClick={() => void navigator.clipboard.writeText(guestNextPin)} aria-label="Copy next guest pass">Next guest pass: {guestNextPin}</button>}
             <button type="button" className="ds-button ds-button--secondary cloud-topbar-button" onClick={() => void manualRefresh()} disabled={busy || refreshing} aria-busy={refreshing} aria-label="Refresh cloud items"><RefreshCw size={16} className={refreshing ? 'cv-spin' : undefined} /><span>Refresh</span></button>
             <button type="button" className="ds-button ds-button--secondary cloud-topbar-button" onClick={() => void signOut()} disabled={busy}><LogOut size={16} /><span>Sign out</span></button>
           </div>
