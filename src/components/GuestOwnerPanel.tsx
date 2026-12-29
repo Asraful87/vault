@@ -44,7 +44,7 @@ export function GuestOwnerPanel({ token, onImport, onToast, view }: { view: 'upl
 
   return (
     <section className="cloud-panel">
-      <div className="cloud-panel-heading"><div><h2>{view === 'upload' ? 'Upload and PINs' : 'Inbox and import'}</h2>{view === 'upload' && <p>Share <code>https://asrf.me/guest</code> with your password. Guests can only send files.</p>}</div></div>
+      <div className="cloud-panel-heading"><div><h2>{view === 'upload' ? 'Upload and PINs' : 'Guest inbox'}</h2>{view === 'upload' && <p>Share <code>https://asrf.me/guest</code> with your password. Guests can only send files.</p>}</div></div>
       {note && <p role="status">{note}</p>}
       {view === 'upload' && <>
       <label className="cloud-toggle"><input type="checkbox" checked={settings.enabled} disabled={busy} onChange={(e) => void run(() => save(e.target.checked), 'Saved')} /> Allow guest uploads</label>
@@ -69,6 +69,9 @@ export function GuestOwnerPanel({ token, onImport, onToast, view }: { view: 'upl
       {view === 'inbox' && <>
       <div className="cloud-panel-actions">
         <button type="button" className="ds-button ds-button--secondary" disabled={busy} onClick={() => void run(load, '')}>Refresh inbox</button>
+        {inbox.length > 0 && <button type="button" className="ds-button ds-button--primary" disabled={busy} onClick={() => void run(async () => {
+          for (const item of inbox) await importOne(item)
+        }, `Imported ${inbox.length} file(s)`)}>Import all ({inbox.length})</button>}
       </div>
       <h3>Inbox ({inbox.length})</h3>
       <p>Files are not virus scanned. Import only from people you trust.</p>

@@ -1,19 +1,22 @@
 ADMIN_STATUS
 
-Applied: yes (Claude admin fix v2 + vault-admin-security: credential form + lockout + guest link prod origin fix)
+Applied: yes (Claude admin fix v2 + vault-admin-security: credential form + lockout + guest link prod origin fix + direct /guest /admin routes)
 Lint: 0 errors (OCR warnings only)
-Tests: 333/333 pass, 0 fail
+Tests: 340/340 pass, 0 fail (incl. routing.test.ts)
 Build: production build passed
 Preview deployed: yes, https://preview.vault-cg6.pages.dev
 Production deployed: YES, https://asrf.me/
-Production deployment ID: 5352cdfc (rollback ID from splat-redirect deploy)
-Production branch: main, Source commit: 92f3665
+Production deployment ID: 92866c3b (rollback ID)
+Production branch: main, Source commit: b9e91a6
 Production owner: asraful.pathway@gmail.com
-Production verification: / 200, /guest 200, /admin 200, /send 200 (all direct routes, no hash workaround)
+Production verification: / 200, /guest 200, /admin 200, /send 200, /guest/ 200, /admin/ 200 (all direct routes, no hash workaround, no 308)
 Production bundle: contains "Mili Admin Panel", lockout, Master password, local-credential (credential form)
 Guest link: https://asrf.me/guest (production origin, not preview)
+Deleted public/_redirects (caused 308 directory canonicalization)
+Added src/lib/routing.ts (isAdminRoute/isGuestRoute with trailing slash support)
+Added tests/routing.test.ts (8 route tests)
 No secrets committed. Delete logic untouched.
-Commit: 92f3665
+Commit: b9e91a6
 Pushed: yes, feature/premium-vault-redesign
 
 Keepalive worker:

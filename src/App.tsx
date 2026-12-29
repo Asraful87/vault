@@ -130,6 +130,7 @@ import {
 import './dashboard.css'
 import { CredentialForm } from './components/CredentialForm'
 import { localLockout, type ChangeResult } from './lib/credentials'
+import { navigate as goTo } from './lib/routing.ts'
 
 interface WritableFile {
   write(chunk: ArrayBuffer | Uint8Array): Promise<void>
@@ -221,6 +222,8 @@ const secondaryNavItems = [
   { name: 'Trash' as Section, icon: Trash2 },
   { name: 'Storage' as Section, icon: HardDrive },
 ]
+
+const AdminLocalSettings = () => <App settingsOnly />
 
 function App({ settingsOnly = false }: { settingsOnly?: boolean }) {
   const [cloudMode, setCloudMode] = useState(!settingsOnly && (window.location.hash === '#cloud' || (import.meta.env.DEV && new URLSearchParams(window.location.search).has('demo'))))
@@ -2186,7 +2189,7 @@ setActiveFolderId(null)
     </Modal>
   ) : null
 
-  if (cloudMode) return <CloudVault onBack={() => setCloudMode(false)} />
+  if (cloudMode) return <CloudVault localSettings={AdminLocalSettings} onBack={() => setCloudMode(false)} />
 
   if (locked) {
     return (
@@ -2231,8 +2234,8 @@ setActiveFolderId(null)
             </form>
             <div className="auth-assurance"><span><Check size={14} /> AES-256-GCM encryption</span><span><Check size={14} /> Stored only in this browser</span></div>
             {!settingsOnly && <button className="secondary-button cloud-mode-button" type="button" onClick={() => openCloudVault()}><Cloud size={16} />Open cloud vault</button>}
-            {!settingsOnly && <button className="button-secondary cloud-mode-button" type="button" onClick={() => { location.hash = 'guest' }}>Login as guest</button>}
-            {!settingsOnly && <button className="button-secondary cloud-mode-button" type="button" onClick={() => { location.hash = 'admin' }}>Admin</button>}
+            {!settingsOnly && <button className="button-secondary cloud-mode-button" type="button" onClick={() => { goTo('/guest') }}>Login as guest</button>}
+            {!settingsOnly && <button className="button-secondary cloud-mode-button" type="button" onClick={() => { goTo('/admin') }}>Admin</button>}
           </section>
           <p className="auth-footnote"><CloudOff size={14} /> Local vault Â· Cloud Vault is separate</p>
         </div>
@@ -2372,8 +2375,8 @@ setActiveFolderId(null)
           </label>
           <span className="local-status"><span className="status-dot" /> Local &amp; encrypted</span>
           <button className="button-secondary cloud-mode-button" onClick={() => openCloudVault()}><Cloud size={15} />Cloud vault</button>
-          <button className="button-secondary cloud-mode-button" type="button" onClick={() => { location.hash = 'guest' }}>Login as guest</button>
-          <button className="button-secondary cloud-mode-button" type="button" onClick={() => { location.hash = 'admin' }}>Admin</button>
+          <button className="button-secondary cloud-mode-button" type="button" onClick={() => { goTo('/guest') }}>Login as guest</button>
+          <button className="button-secondary cloud-mode-button" type="button" onClick={() => { goTo('/admin') }}>Admin</button>
           <button className="icon-button lock-button" aria-label="Lock vault" title="Lock vault" onClick={() => lockVault()}><LockKeyhole size={17} /></button>
         </header>
         <div className="local-notice"><CloudOff size={15} /><span>Encrypted on this device</span><i />No cloud sync configured</div>

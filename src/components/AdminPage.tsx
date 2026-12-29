@@ -7,16 +7,16 @@ import '../admin.css'
 
 const NAV = [
   { name: 'Overview', icon: Gauge, subs: ['Storage', 'Counts', 'Health summary'] },
-  { name: 'Guest', icon: Users, subs: ['Upload & PINs', 'Inbox & Import', 'Clients'] },
+  { name: 'Guest', icon: Users, subs: ['Upload & PINs', 'Guest Inbox', 'Clients'] },
   { name: 'Security', icon: ShieldCheck, subs: ['Session & Password', 'Backup & Restore', 'Local Vault'] },
   { name: 'Intelligence', icon: ScanSearch, subs: ['Health', 'Expiry', 'Timeline', 'Duplicates'] },
 ] as const
 const VAULT_REFERENCE = 10 * 1024 ** 3 // R2 free storage allowance, not an enforced limit
 const GUEST_LIMIT = 2 * 1024 ** 3 // enforced by guest_reserve
 
-interface Props { token: string; files: AdminFile[]; guest: (view: 'upload' | 'inbox') => ReactNode; security: { session: ReactNode; backup: ReactNode; local: ReactNode }; duplicates: ReactNode; messages: ReactNode; onLock: () => void; onSignOut: () => void }
+interface Props { token: string; files: AdminFile[]; guest: (view: 'upload' | 'inbox') => ReactNode; security: { session: ReactNode; backup: ReactNode; local: ReactNode }; duplicates: ReactNode; messages: ReactNode; onLock: () => void; onSignOut: () => void; onExit?: () => void }
 
-export function AdminPage({ token, files, guest, security, duplicates, messages, onLock, onSignOut }: Props) {
+export function AdminPage({ token, files, guest, security, duplicates, messages, onLock, onSignOut, onExit }: Props) {
   const [at, setAt] = useState({ cat: 0, sub: 0 })
   const category = NAV[at.cat]
   const view: string = category.subs[at.sub]
@@ -70,6 +70,7 @@ export function AdminPage({ token, files, guest, security, duplicates, messages,
     <main className="admin-page">
       <header className="admin-header">
         <h1>Mili Admin Panel</h1>
+        {onExit && <button type="button" className="ds-button ds-button--secondary" onClick={onExit}>Vault</button>}
         <button type="button" className="ds-button ds-button--secondary" onClick={onLock}><LockKeyhole size={16} />Lock</button>
         <button type="button" className="ds-button ds-button--secondary" onClick={onSignOut}><LogOut size={16} />Sign out</button>
       </header>
@@ -98,7 +99,7 @@ export function AdminPage({ token, files, guest, security, duplicates, messages,
           <strong className="admin-figure">{health.length - attention.length} of {health.length} checks OK</strong>
           {attention.length ? checks(attention) : <p>Nothing needs attention.</p>}
         </section>}
-        {(view === 'Upload & PINs' || view === 'Inbox & Import') && guest(view === 'Upload & PINs' ? 'upload' : 'inbox')}
+        {(view === 'Upload & PINs' || view === 'Guest Inbox') && guest(view === 'Upload & PINs' ? 'upload' : 'inbox')}
         {view === 'Clients' && <section className="cloud-panel"><h2>Client summary</h2>
           <ul className="admin-list">{clients.map((c) => <li key={c.name}><span>{c.name}<small>{c.files} sent, {formatBytes(c.bytes)}, last {new Date(c.last).toLocaleDateString()}</small></span><b>{c.waiting} waiting</b></li>)}</ul>
           {!uploads?.length && <p>No guest has sent a file yet.</p>}

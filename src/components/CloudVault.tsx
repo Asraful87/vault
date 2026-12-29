@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ComponentType, type FormEvent } from 'react'
 import { AdminPage } from './AdminPage'
+import { alreadyImported } from '../lib/guestImport.ts'
+import { navigate } from '../lib/routing.ts'
 import { CredentialForm } from './CredentialForm'
 import { changeCloudCredential, cloudLockout, type ChangeResult } from '../lib/credentials'
 import { createClient, type Session, type SupabaseClient } from '@supabase/supabase-js'
@@ -1493,7 +1495,7 @@ authStorage.clear()
     let list = await loadItems(token, ownerId, cloudKey)
     const sourceId = `guest:${item.id}`
     // A retry after a failed cleanup must not import the same file twice.
-    if (list.some((entry) => isFileMetadata(entry.metadata) && entry.metadata.migrationSourceId === sourceId)) return
+    if (alreadyImported(list, sourceId)) return
     let parentId: string | undefined
     for (const name of ['Guest uploads', item.guest_name]) {
       const found = list.find((entry) => isFolderMetadata(entry.metadata) && entry.metadata.name === name && (entry.metadata.parentId ?? undefined) === parentId)
@@ -3154,18 +3156,19 @@ authStorage.clear()
             {recoveryMode ? 'Use account password instead' : 'Recover key with recovery credential'}
           </button>}
           {session && <button className="cloud-text-button" type="button" onClick={() => void signOut()} disabled={busy}>Sign out</button>}
-          {!session && !admin && <button type="button" className="ds-button ds-button--secondary" onClick={() => { location.hash = 'guest' }}>Login as guest</button>}
-          {!session && !admin && <button type="button" className="ds-button ds-button--secondary" onClick={() => { location.hash = 'admin' }}>Admin</button>}
+          {!session && !admin && <button type="button" className="ds-button ds-button--secondary" onClick={() => { navigate('/guest') }}>Login as guest</button>}
+          {!session && !admin && <button type="button" className="ds-button ds-button--secondary" onClick={() => { navigate('/admin') }}>Admin</button>}
         </section>
       </main>
     )
   }
 
-  if (admin) {
+  if (admin || cloudSection === 'admin') {
     const toast = (message: string, bad?: boolean) => bad ? setError(message) : setNotice(message)
     return <AdminPage
       token={session.access_token}
       onLock={lockCloudVault}
+      onExit={admin ? undefined : () => setCloudSection('dashboard')}
       onSignOut={() => void signOut()}
       files={items.filter((item) => !isSavedSearchMetadata(item.metadata)).map((item) => ({
         id: item.record.id, name: item.metadata.name, folder: !isFileMetadata(item.metadata),
