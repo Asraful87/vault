@@ -1,54 +1,116 @@
-.cloud-shell.admin-page {
-  --ink: #2a2118; --muted: #6d6152; --paper: #faf6ef; --card: #fffdf9; --line: #e7ddcd; --green: #1f5c4a; --tint: #e5efe7;
-  --ds-color-text: var(--ink); --ds-color-text-muted: var(--muted); --ds-color-text-subtle: var(--muted); --ds-color-surface: var(--card); --ds-color-surface-raised: #f4eee3; --ds-color-surface-overlay: var(--card); --ds-color-surface-hover: var(--tint); --ds-color-border: var(--line); --ds-color-border-soft: var(--line); --ds-color-border-strong: #cfc1a9; --ds-color-border-focus: var(--green);
-  --ds-color-accent: var(--green); --ds-color-accent-soft: var(--tint);
-  color-scheme: light; color: var(--ink);
-  display: grid; grid-template-columns: 236px minmax(0, 1fr); grid-template-rows: auto 1fr; column-gap: 28px; align-content: start;
-  max-width: 1100px; margin: 0 auto; min-height: 100dvh; padding: max(20px, env(safe-area-inset-top)) 20px calc(32px + env(safe-area-inset-bottom));
+/* Self-contained light theme. The page must not use .cloud-shell, which carries the dark vault styles. */
+/* Variables sit on :root so portals (dialogs, toasts) are light too, only while the admin page is mounted. */
+:root:has(.admin-page) {
+  --ink: #2a2118; --muted: #665a4b; --paper: #faf6ef; --card: #fffdf9; --line: #e7ddcd; --edge: #bfae91; --green: #1f5c4a; --tint: #e5efe7;
+  --ds-color-canvas: var(--paper); --ds-color-bg: var(--paper); --ds-color-text: var(--ink); --ds-color-text-muted: var(--muted); --ds-color-text-subtle: var(--muted);
+  --ds-color-surface: var(--card); --ds-color-surface-raised: #f4eee3; --ds-color-surface-overlay: var(--card); --ds-color-surface-hover: var(--tint);
+  --ds-color-border: var(--line); --ds-color-border-soft: var(--line); --ds-color-border-strong: var(--edge); --ds-color-border-focus: var(--green);
+  --ds-color-accent: var(--green); --ds-color-accent-hover: #174739; --ds-color-accent-soft: var(--tint);
+  --page: var(--paper); --sidebar: var(--card); --surface: var(--card); --surface-raised: #f4eee3; --surface-hover: var(--tint); --border: var(--line); --border-soft: var(--line);
+  --text: var(--ink); --text-muted: var(--muted); --text-subtle: var(--muted); --accent: var(--green); --accent-hover: #174739; --accent-soft: var(--tint); --shadow: 0 12px 32px -24px #4a37174d;
+  --danger: #a1261b; --success: #1f6b45; --ds-color-success: #1f6b45; --ds-color-warning: #8a5200; --ds-color-danger: #a1261b; --ds-color-sidebar: var(--card); --ds-color-text-on-accent: #fff;
+  --ds-glass-bg: var(--card); --ds-glass-border: var(--line); --ds-color-accent-border: var(--edge);
+  color-scheme: light;
 }
-body:has(.admin-page) { background: linear-gradient(180deg, #f3e9d8, #faf6ef 320px) #faf6ef fixed; color: #2a2118; }
-.admin-header { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding-bottom: 16px; margin-bottom: 20px; border-bottom: 1px solid var(--line); }
-.admin-header h1 { flex: 1 1 220px; margin: 0; font-size: 1.75rem; letter-spacing: -.02em; }
+.admin-page {
+  box-sizing: border-box; color-scheme: light; color: var(--ink); background: var(--paper);
+  display: grid; grid-template-columns: 240px minmax(0, 1fr); grid-template-rows: auto 1fr; column-gap: 24px; align-content: start;
+  width: 100%; min-height: 100dvh; padding: max(24px, env(safe-area-inset-top)) 24px 24px;
+}
+body:has(.admin-page) { margin: 0; background: #faf6ef; }
+.admin-page *, .admin-page *::before, .admin-page *::after { box-sizing: border-box; }
+.admin-header { grid-column: 1 / -1; display: flex; flex-wrap: nowrap; gap: 8px; align-items: center; min-width: 0; padding-bottom: 14px; margin-bottom: 20px; border-bottom: 1px solid var(--line); }
+.admin-header h1 { flex: 1; min-width: 0; margin: 0; color: var(--ink); font-size: clamp(1.1rem, 4.6vw, 1.6rem); letter-spacing: -.02em; }
+.admin-header button { flex: none; width: auto; white-space: nowrap; }
 .admin-side { position: sticky; top: 16px; align-self: start; display: grid; gap: 4px; }
 .admin-page .admin-cat, .admin-page .admin-sub { display: flex; align-items: center; gap: 10px; min-height: 44px; border: 0; border-radius: 10px; background: none; color: var(--ink); font: inherit; cursor: pointer; }
 .admin-page .admin-cat { width: 100%; padding: 0 12px; font-weight: 650; }
-.admin-page .admin-cat[aria-current] { background: var(--green); color: #fffdf9; }
+.admin-page .admin-cat[aria-current] { background: var(--green); color: #fff; }
 .admin-subs { display: grid; margin: 4px 0 8px 20px; padding-left: 8px; border-left: 2px solid var(--line); }
-.admin-page .admin-sub { padding: 0 12px; text-align: left; color: var(--muted); }
+.admin-page .admin-sub { padding: 0 12px; text-align: left; }
 .admin-page .admin-sub[aria-current] { background: var(--tint); color: var(--green); font-weight: 700; }
 .admin-page button:focus-visible { outline: 3px solid #d08a17; outline-offset: 2px; }
 .admin-chips { display: none; }
-.admin-content { min-width: 0; }
+.admin-content { min-width: 0; width: 100%; max-width: 900px; }
 .admin-crumb { margin: 0 0 12px; color: var(--muted); font-size: .85rem; }
-.admin-page .cloud-panel { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 22px; box-shadow: 0 12px 32px -24px #4a37174d; color: var(--ink); }
-.admin-page .admin-content :is(h1, h2, h3, h4, strong, label, dt, dd, legend):not(.admin-local *) { color: var(--ink); }
-.admin-page .admin-content :is(p, small):not(.admin-local *) { color: var(--muted); }
-.admin-page .admin-content :is(input:not([type='checkbox']), select, textarea):not(.admin-local *) { background: #fff; color: var(--ink); border: 1px solid #cfc1a9; }
-.admin-page .ds-button--secondary, .admin-page .ds-button--ghost { background: var(--card); color: var(--ink); border: 1px solid #cfc1a9; }
-.admin-page .ds-button--primary { background: var(--green); color: #fff; border-color: var(--green); }
-@media (max-width: 760px) {
-  .cloud-shell.admin-page { display: block; padding-inline: 14px; }
-  .admin-side { display: none; }
-  .admin-chips { display: grid; gap: 6px; position: sticky; top: 0; z-index: 5; margin: -8px -14px 14px; padding: max(8px, env(safe-area-inset-top)) 14px 8px; background: #faf6eff5; border-bottom: 1px solid var(--line); }
-  .admin-chips > div { display: flex; gap: 6px; overflow-x: auto; padding: 3px; }
-  .admin-page .admin-chips button { flex: 0 0 auto; width: auto; min-height: 40px; border: 1px solid var(--line); border-radius: 999px; padding: 0 14px; white-space: nowrap; }
-  .admin-page .cloud-panel { padding: 16px; }
-}
+
+.admin-content :is(.cloud-section, .cloud-panel, .cloud-settings-grid, .dc, .cloud-form, .cv-guest, fieldset) { width: 100%; max-width: 100%; min-width: 0; margin-inline: 0; }
+.admin-content .cloud-settings-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.admin-content .cloud-panel { margin: 0 0 12px; padding: 20px; background: var(--card); border: 1px solid var(--line); border-radius: 18px; box-shadow: 0 12px 32px -24px #4a37174d; color: var(--ink); }
+.admin-content .cloud-section { padding: 0; background: none; }
+.admin-content :is(h1, h2, h3, h4, strong, label, dt, dd, legend, li, span, code):not(button *, .ds-badge) { color: var(--ink); overflow-wrap: anywhere; }
+.admin-content :is(p, small) { color: var(--muted); }
+.admin-content h1 { font-size: 1.4rem; background: none; -webkit-text-fill-color: currentColor; }
+.admin-content :is(input:not([type='checkbox'], [type='radio']), select, textarea) { max-width: 100%; background: #fff; color: var(--ink); border: 1px solid var(--edge); border-radius: 10px; }
+.admin-content :is(.cloud-form, .cloud-password-form) :is(input, textarea) { width: 100%; }
+.admin-content .cloud-panel-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.admin-content .ds-button { max-width: 100%; background: var(--card); color: var(--ink); border: 1px solid var(--edge); }
+.admin-content .ds-button--primary { background: var(--green); color: #fff; border-color: var(--green); }
+.admin-content .ds-button--primary svg { color: #fff; }
+.admin-content .ds-button--danger { color: #a1261b; border-color: #d9a29b; }
+.admin-content .ds-button:disabled { opacity: .5; }
+.admin-content .ds-badge { background: var(--tint); color: var(--green); }
+.admin-content .cloud-eyebrow { display: none; }
+.admin-content .cloud-heading { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+.admin-content :is(.cloud-error, .cloud-notice, .cloud-progress, .cloud-recovery-box) { color: var(--ink); background: #fff4d9; border: 1px solid #d08a17; border-radius: 12px; }
+.admin-content .cloud-facts > div { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.admin-content .cv-guest :is(header, li) { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.admin-content .cv-guest :is(header, li) > div { flex: 1 1 180px; min-width: 0; }
+.admin-content .cv-guest { border: 1px solid var(--line); background: var(--card); padding: 12px; }
+.admin-content .cv-guest ul { padding: 0; list-style: none; }
+.admin-content .cloud-empty { display: grid; justify-items: center; gap: 8px; padding: 32px 16px; border: 1px dashed var(--edge); border-radius: 14px; color: var(--muted); }
+.admin-content .cloud-account-summary { background: var(--tint); border: 1px solid var(--line); }
+.admin-content .cv-guest li strong { white-space: normal; overflow: visible; display: block; }
+
 .admin-page meter { width: 100%; height: 12px; }
 .admin-figure { display: block; font-size: 2rem; }
-.admin-counts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.admin-counts div { padding: 14px; border: 1px solid var(--line); border-radius: 16px; }
+.admin-counts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 0; }
+.admin-counts div { padding: 14px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; }
 .admin-counts dd { margin: 4px 0 0; font-size: 1.6rem; font-weight: 700; }
 .admin-list { list-style: none; margin: 0; padding: 0; }
 .admin-list li { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
-.admin-list small { display: block; opacity: .65; }
-.admin-list li[data-ok='false'] b { color: #9a5b00; }
-.admin-pin { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; padding: 8px; border: 1px solid var(--line); border-radius: 14px; }
+.admin-list li > span { min-width: 0; }
+.admin-list b { flex: none; }
+.admin-list small { display: block; }
+.admin-list li[data-ok='false'] b { color: #8a5200; }
+.admin-pin { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; padding: 10px; border: 1px solid var(--line); border-radius: 14px; }
 .admin-pin.next { border-color: #d08a17; background: #fff0cc; box-shadow: 0 0 0 2px #d08a17; }
 .admin-pin label { flex: 1 1 100%; font-size: .85rem; }
-.admin-pin input { flex: 1; min-width: 120px; }
-.admin-local .app-shell { display: block; min-height: 0; }
-.admin-local .sidebar, .admin-local .mobile-menu, .admin-local .topbar, .admin-local .local-notice { display: none; }
-.admin-local .auth-shell { min-height: 0; }
-/* The embedded Local Vault screens are dark-only, so keep their own dark palette. */
-.admin-page .admin-local { color-scheme: dark; padding: 18px; border-radius: 18px; background: #0b0e14; color: #eef1f8; --ds-color-text: #eef1f8; --ds-color-text-muted: #9aa3b8; --ds-color-text-subtle: #6f7789; --ds-color-surface: #12161f; --ds-color-surface-raised: #171c27; --ds-color-surface-overlay: #1c2230; --ds-color-surface-hover: #222938; --ds-color-border: #ffffff17; --ds-color-border-soft: #ffffff0f; --ds-color-border-strong: #ffffff29; --ds-color-accent: #6e77ff; --ds-color-accent-soft: #6e77ff26; }
+.admin-pin input { flex: 1; min-width: 100px; min-height: 40px; }
+
+.admin-local .app-shell { display: block; min-height: 0; width: 100%; background: none; color: var(--ink); }
+.admin-local .main-content { margin: 0; padding: 0; width: 100%; min-width: 0; background: none; }
+.admin-local :is(.sidebar, .mobile-menu, .topbar, .local-notice) { display: none; }
+.admin-local .auth-shell { min-height: 0; padding: 0; background: none; }
+.admin-local .auth-glow { display: none; }
+.admin-local { min-width: 0; width: 100%; }
+.admin-local table { display: block; max-width: 100%; overflow-x: auto; }
+
+@media (max-width: 1023px) {
+  .admin-page { display: block; padding: max(16px, env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom)); }
+  .admin-header { margin-bottom: 8px; }
+  .admin-header button { padding-inline: 10px; }
+  .admin-header h1 { flex: 1 1 0; }
+  .admin-side { display: none; }
+  .admin-chips { display: grid; gap: 6px; position: sticky; top: 0; z-index: 20; margin: 0 -16px 14px; padding: max(8px, env(safe-area-inset-top)) 12px 8px; background: var(--paper); border-bottom: 1px solid var(--line); }
+  .admin-chips > div { display: flex; gap: 6px; overflow-x: auto; padding: 4px; min-width: 0; }
+  .admin-page .admin-chips button { flex: 0 0 auto; width: auto; justify-content: center; min-height: 40px; padding: 0 14px; border: 1px solid var(--line); border-radius: 999px; white-space: nowrap; }
+  .admin-content { max-width: none; }
+  .admin-content :is(.ds-button, .button-primary, .button-secondary, input:not([type='checkbox'], [type='radio']), select, textarea) { width: 100%; justify-content: center; }
+  .admin-content .cloud-panel { padding: 14px; }
+  .admin-pin input { flex: 1 1 100%; }
+}
+
+/* Local Vault screens and the guest import button have hard-coded dark styles. */
+.admin-page .admin-local .settings-nav button { background: var(--card); color: var(--ink); }
+.admin-page .admin-local .settings-nav button.selected { background: var(--green); color: #fff; }
+.admin-page .admin-local .settings-nav button.selected :is(span, svg) { color: #fff; }
+.admin-page .admin-local :is(.account-summary, .appearance-choice, .storage-card, .storage-metrics > *, .settings-note, .local-pill) { background: var(--tint); border: 1px solid var(--line); color: var(--ink); }
+.admin-page .admin-local :is(.account-summary, .appearance-choice, .storage-card, .storage-metrics) :is(span, strong, small) { color: var(--ink); }
+.admin-page .admin-local .appearance-preview { filter: invert(.88) hue-rotate(180deg); }
+.admin-page .cv-guest .cv-guest-all { background: var(--green); color: #fff; }
+.admin-page .admin-local .recovery-warning { background: #fff4d9; border: 1px solid #d08a17; color: var(--ink); }
+.admin-page .admin-local .recovery-warning :is(p, span, strong, svg) { color: var(--ink); }
+
+/* Centre the sidebar and panel as one block on wide screens. */
+@media (min-width: 1024px) { .admin-page { padding-inline: max(24px, calc((100% - 1164px) / 2)); } }

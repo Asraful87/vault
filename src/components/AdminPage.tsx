@@ -67,7 +67,7 @@ export function AdminPage({ token, files, guest, security, duplicates, messages,
   const checks = (list: typeof health) => <ul className="admin-list">{list.map((h) => <li key={h.text} data-ok={h.ok}><span>{h.text}</span><b>{h.ok ? 'OK' : 'Check'}</b></li>)}</ul>
 
   return (
-    <main className="cloud-shell admin-page">
+    <main className="admin-page">
       <header className="admin-header">
         <h1>Mili Admin Panel</h1>
         <button type="button" className="ds-button ds-button--secondary" onClick={onLock}><LockKeyhole size={16} />Lock</button>
