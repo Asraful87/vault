@@ -330,7 +330,7 @@ const [authStorage] = useState(() => createCloudAuthController())
   const cloudAvatarStoreRef = useRef<CloudAvatarStore | null>(null)
   const cloudAvatarInputRef = useRef<HTMLInputElement>(null)
   const cloudUploadInputRef = useRef<HTMLInputElement>(null)
-  const [cloudSection, setCloudSection] = useState<'dashboard' | 'files' | 'security' | 'backup' | 'import' | 'favorites' | 'trash' | 'duplicates' | 'expiry' | 'versions'>('dashboard')
+  const [cloudSection, setCloudSection] = useState<'dashboard' | 'files' | 'security' | 'backup' | 'import' | 'favorites' | 'trash' | 'duplicates' | 'expiry' | 'versions' | 'admin'>(window.location.pathname === '/admin' ? 'admin' : 'dashboard')
   const [cloudActionId, setCloudActionId] = useState<string | null>(null)
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null)
   const [folderName, setFolderName] = useState('')
@@ -3385,6 +3385,7 @@ authStorage.clear()
             { id: 'trash' as const, label: 'Trash', icon: Trash2 },
             { id: 'expiry' as const, label: 'Expiry', icon: CalendarClock },
             { id: 'versions' as const, label: 'Versions', icon: CalendarClock },
+            ...(session ? [{ id: 'admin' as const, label: 'Admin', icon: Shield }] : []),
           ]).map((item) => (
             <button
               key={item.id}
