@@ -13,8 +13,10 @@ export function GuestOwnerPanel({ token, onImport, onToast }: { token: string; o
   const [confirmId, setConfirmId] = useState('')
 
   async function load() {
-    const settingsData = await cloudJson(`${G}/settings`, token)
-    setSettings((settingsData ?? { enabled: false, hasPassword: false, nextPassword: null, pins: [] }) as typeof settings)
+    const settingsData = (await cloudJson(`${G}/settings`, token)) as { enabled: boolean; hasPassword: boolean; nextPassword: number | null; pins?: string[] } | null
+    const normalized = settingsData ?? { enabled: false, hasPassword: false, nextPassword: null, pins: [] }
+    setSettings(normalized as typeof settings)
+    setPasswords(Array.isArray(normalized.pins) && normalized.pins.length === 5 ? normalized.pins : ['', '', '', '', ''])
     const inboxData = await cloudJson(`${G}/inbox`, token)
     setInbox(Array.isArray(inboxData) ? inboxData : [])
   }
@@ -51,7 +53,7 @@ export function GuestOwnerPanel({ token, onImport, onToast }: { token: string; o
         </div>
       )}
       {passwords.map((value, index) => (
-        <input key={index} className="ds-input" type="password" autoComplete="new-password" aria-label={`Guest password ${index + 1}`} placeholder={`Password ${index + 1} (4+ characters)`} value={value} onChange={(e) => setPasswords((current) => current.map((item, i) => i === index ? e.target.value : item))} />
+        <input key={index} className="ds-input" type="text" autoComplete="off" aria-label={`Guest password ${index + 1}`} placeholder={`Password ${index + 1} (4+ characters)`} value={value} onChange={(e) => setPasswords((current) => current.map((item, i) => i === index ? e.target.value : item))} />
       ))}
       <div className="cloud-panel-actions">
         <button type="button" className="ds-button ds-button--secondary" disabled={busy || passwords.some((value) => value.length < 4)} onClick={() => void run(async () => { await save(settings.enabled, passwords); setPasswords(['', '', '', '', '']) }, 'Passwords saved. Guests must sign in again.')} >Save 5 passwords</button>
