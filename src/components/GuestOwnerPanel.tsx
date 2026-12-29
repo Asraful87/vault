@@ -44,12 +44,12 @@ export function GuestOwnerPanel({ token, onImport, onToast, view }: { view: 'upl
 
   return (
     <section className="cloud-panel">
-      <div className="cloud-panel-heading"><div><h2>{view === 'upload' ? 'Upload and PINs' : 'Inbox and import'}</h2>{view === 'upload' && <p>Share <code>{location.origin}/guest</code> with your password. Guests can only send files.</p>}</div></div>
+      <div className="cloud-panel-heading"><div><h2>{view === 'upload' ? 'Upload and PINs' : 'Inbox and import'}</h2>{view === 'upload' && <p>Share <code>https://asrf.me/guest</code> with your password. Guests can only send files.</p>}</div></div>
       {note && <p role="status">{note}</p>}
       {view === 'upload' && <>
       <label className="cloud-toggle"><input type="checkbox" checked={settings.enabled} disabled={busy} onChange={(e) => void run(() => save(e.target.checked), 'Saved')} /> Allow guest uploads</label>
       <div className="cloud-panel-actions">
-        <button type="button" className="ds-button ds-button--secondary" onClick={() => void run(() => navigator.clipboard.writeText(`${location.origin}/guest`), 'Guest link copied')}>Copy guest link</button>
+        <button type="button" className="ds-button ds-button--secondary" onClick={() => void run(() => navigator.clipboard.writeText(`https://asrf.me/guest`), 'Guest link copied')}>Copy guest link</button>
       </div>
       {settings.nextPassword && <p role="status">Next guest PIN: #{settings.nextPassword}</p>}
       {passwords.map((value, index) => (
