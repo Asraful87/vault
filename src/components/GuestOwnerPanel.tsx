@@ -13,8 +13,10 @@ export function GuestOwnerPanel({ token, onImport, onToast }: { token: string; o
   const [confirmId, setConfirmId] = useState('')
 
   async function load() {
-    setSettings(await cloudJson(`${G}/settings`, token))
-    setInbox(await cloudJson(`${G}/inbox`, token))
+    const settingsData = await cloudJson(`${G}/settings`, token)
+    setSettings((settingsData ?? { enabled: false, hasPassword: false, nextPassword: null, pins: [] }) as typeof settings)
+    const inboxData = await cloudJson(`${G}/inbox`, token)
+    setInbox(Array.isArray(inboxData) ? inboxData : [])
   }
   async function run(action: () => Promise<unknown>, success: string) {
     setBusy(true); setNote('')
