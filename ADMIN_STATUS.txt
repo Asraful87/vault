@@ -1,22 +1,20 @@
 ADMIN_STATUS
 
-Applied: yes (Claude admin fix v2 + vault-admin-security: credential form + lockout + guest link prod origin fix + direct /guest /admin routes)
+Applied: yes (vault-admin-inbox: admin in-app panel + guest inbox import-all + clean URL hashes)
 Lint: 0 errors (OCR warnings only)
-Tests: 340/340 pass, 0 fail (incl. routing.test.ts)
+Tests: 342/342 pass, 0 fail (incl. routing.test.ts with cleanUrlFor + alreadyImported)
 Build: production build passed
 Preview deployed: yes, https://preview.vault-cg6.pages.dev
 Production deployed: YES, https://asrf.me/
-Production deployment ID: 92866c3b (rollback ID)
-Production branch: main, Source commit: b9e91a6
+Production deployment ID: ad30fab8 (rollback ID)
+Production branch: main, Source commit: 0ab9616
 Production owner: asraful.pathway@gmail.com
-Production verification: / 200, /guest 200, /admin 200, /send 200, /guest/ 200, /admin/ 200 (all direct routes, no hash workaround, no 308)
+Production verification: / 200, /guest 200, /admin 200, /send 200 (all direct routes, no hash workaround, no 308)
 Production bundle: contains "Mili Admin Panel", lockout, Master password, local-credential (credential form)
 Guest link: https://asrf.me/guest (production origin, not preview)
-Deleted public/_redirects (caused 308 directory canonicalization)
-Added src/lib/routing.ts (isAdminRoute/isGuestRoute with trailing slash support)
-Added tests/routing.test.ts (8 route tests)
+Changes: AdminPage guest 'Inbox & Import' → 'Guest Inbox' + 'Import all (n)'; GuestOwnerPanel heading 'Guest inbox'; CloudVault admin || cloudSection==='admin' renders panel in-place with Vault back button; App.tsx navigate() instead of location.hash; routing.ts cleanUrl()/cleanUrlFor()/navigate() + alreadyImported() (complete uploads only); #admin→/admin, #guest→/guest cleanup on mount/hashchange
 No secrets committed. Delete logic untouched.
-Commit: b9e91a6
+Commit: 0ab9616
 Pushed: yes, feature/premium-vault-redesign
 
 Keepalive worker:
