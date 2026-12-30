@@ -1,16 +1,19 @@
 ADMIN_STATUS
 
-Applied: yes (vault-admin-preview: import-only admin inbox, PIN masking, removed Vault back button)
+Applied: yes (vault-admin-preview-v3: Mini Admin Panel, Back to Cloud, session reuse, mobile CSS)
 Lint: 0 errors (OCR warnings only)
-Tests: 344/344 pass, 0 fail (incl. admin.test.ts import-only + PIN masking)
-Build: production build passed
+Tests: 345/345 pass, 0 fail (incl. routing.test.ts vaultHoldsAdmin + admin.test.ts)
+Build: preview build passed
 Preview deployed: YES, https://preview.vault-cg6.pages.dev
-Preview verification: / 200, /guest 200, /admin 200, /send 200
+Preview verification: / 200, /guest 200, /admin 200, /send 200, /guest/ 200, /admin/ 200
 Production deployed: NO (not deployed to production this round)
 Production deployment ID: ad30fab8 (rollback ID, still current on prod)
 Production branch: main, Source commit: 0ab9616 (unchanged on prod)
 Production owner: asraful.pathway@gmail.com
-Changes (preview only): AdminPage removed onExit/Vault button; CloudVault restored 'dashboard' initial + `if (admin)` + added Admin nav button + import-only GuestOwnerPanel; GuestOwnerPanel importOnly param hides Import all/Remove, PIN inputs masked as password; admin.test.ts added 2 tests
+Changes (preview only): AdminPage 'Vault' → 'Back to Cloud' primary button; CloudVault adminOpen state + heldRef + openAdminPanel/backToCloud + vaultHoldsAdmin; 'Mini Admin Panel' button between search and Refresh when cloudSection==='admin'; mobile CSS for has-admin-link; AdminPage onExit required; routing.ts setVaultHoldsAdmin/vaultHoldsAdmin; main.tsx sync only sets admin if !vaultHoldsAdmin(); admin.test.ts +1 (adminOpen), routing.test.ts +1 (vaultHoldsAdmin)
+No secrets committed. Delete logic untouched.
+Commit: e12a6b9
+Pushed: yes, feature/premium-vault-redesign
 
 Keepalive worker:
 Name: vault-keepalive
