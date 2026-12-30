@@ -133,7 +133,8 @@ body:has(.admin-page) { margin: 0; background: #faf6ef; }
 
 /* Phones: title on its own row so the three header buttons never squeeze it. */
 @media (max-width: 700px) {
-  .admin-page .admin-header { flex-wrap: wrap; }
-  .admin-page .admin-header h1 { flex-basis: 100%; }
-  .admin-page .admin-header button:first-of-type { margin-right: auto; }
+  .admin-page .admin-header { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .admin-page .admin-header h1 { grid-column: 1 / -1; }
+  .admin-page .admin-header button { width: 100%; min-width: 0; min-height: 44px; justify-content: center; }
+  .admin-page .admin-chips button { min-height: 44px; }
 }

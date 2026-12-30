@@ -132,3 +132,20 @@ test('cloud unlock and lock reset to Dashboard', () => {
   assert.ok(unlock.includes("setCloudSection('dashboard')"))
   assert.ok(!unlock.includes("setCloudSection('files')"))
 })
+
+test('phone navigation reaches every desktop action', () => {
+  const app = appSource('src/App.tsx')
+  const cloud = appSource('src/components/CloudVault.tsx')
+  const sheet = app.slice(app.indexOf('{showMobileMore && ('), app.indexOf('{keywordTarget && ('))
+  assert.ok(app.includes("{ name: 'Settings' as Section"))
+  assert.ok(!sheet.includes('secondaryNavItems[2]'))
+  for (const label of ['Cloud vault', 'Login as guest', 'Admin', 'Change profile picture', 'Remove profile picture', 'Lock vault']) assert.ok(sheet.includes(`label: '${label}'`), label)
+
+  const start = cloud.indexOf('<nav className="cloud-mobile-nav"')
+  const nav = cloud.slice(start, cloud.indexOf('</nav>', start))
+  assert.deepEqual([...nav.matchAll(/<span>([^<]+)<\/span>/g)].map((m) => m[1]), ['Dashboard', 'Files', 'Admin', 'Local', 'More'])
+  for (const label of ['Favorites', 'Trash', 'Expiry', 'Versions', 'Mini Admin Panel', 'Change profile picture', 'Remove profile picture', 'Lock cloud vault', 'Refresh', 'Sign out']) assert.ok(cloud.includes(`label: '${label}'`), label)
+
+  assert.ok(appSource('src/simplify.ts').includes('nav:not(.cloud-mobile-nav)'))
+  assert.ok(appSource('src/components/AdminPage.tsx').includes('onClick={onLocal}'))
+})

@@ -323,6 +323,7 @@ const [authStorage] = useState(() => createCloudAuthController())
   const [items, setItems] = useState<DecryptedItem[]>([])
   const autoUnlockRef = useRef(false)
   const [adminOpen, setAdminOpen] = useState(admin)
+  const [showCloudMore, setShowCloudMore] = useState(false)
   const heldRef = useRef(false)
   const wasUnlockedRef = useRef(false)
   const failuresRef = useRef(0)
@@ -3202,6 +3203,7 @@ authStorage.clear()
       token={session.access_token}
       onLock={lockCloudVault}
       onExit={backToCloud}
+      onLocal={() => { backToCloud(); cancelFolderZip(); onBack() }}
       onSignOut={() => void signOut()}
       files={items.filter((item) => !isSavedSearchMetadata(item.metadata)).map((item) => ({
         id: item.record.id, name: item.metadata.name, folder: !isFileMetadata(item.metadata),
@@ -3907,21 +3909,32 @@ authStorage.clear()
       </section>
 
       <nav className="cloud-mobile-nav" aria-label="Cloud navigation">
-        {([
-          { id: 'dashboard' as const, label: 'Dashboard', icon: LayoutGrid },
-          { id: 'files' as const, label: 'Files', icon: Folder },
-          { id: 'favorites' as const, label: 'Favorites', icon: Star },
-          { id: 'trash' as const, label: 'Trash', icon: Trash2 },
-          { id: 'expiry' as const, label: 'Expiry', icon: CalendarClock },
-            { id: 'versions' as const, label: 'Versions', icon: CalendarClock },
-        ]).map((item) => (
-          <button key={item.id} type="button" className={cloudSection === item.id ? 'active' : ''} onClick={() => setCloudSection(item.id)} aria-current={cloudSection === item.id ? 'page' : undefined}>
-            <item.icon size={18} /><span>{item.label}</span>
-          </button>
-        ))}
+        <button type="button" className={cloudSection === 'dashboard' ? 'active' : ''} onClick={() => setCloudSection('dashboard')} aria-current={cloudSection === 'dashboard' ? 'page' : undefined}><LayoutGrid size={18} /><span>Dashboard</span></button>
+        <button type="button" className={cloudSection === 'files' ? 'active' : ''} onClick={() => setCloudSection('files')} aria-current={cloudSection === 'files' ? 'page' : undefined}><Folder size={18} /><span>Files</span></button>
         <button type="button" className={cloudSection === 'admin' ? 'active' : ''} onClick={() => setCloudSection('admin')} aria-current={cloudSection === 'admin' ? 'page' : undefined}><Shield size={18} /><span>Admin</span></button>
-        <button type="button" onClick={onBack}><ArrowLeft size={18} /><span>Local</span></button>
+        <button type="button" onClick={() => { cancelFolderZip(); onBack() }}><ArrowLeft size={18} /><span>Local</span></button>
+        <button type="button" className={['favorites', 'trash', 'expiry', 'versions'].includes(cloudSection) ? 'active' : ''} onClick={() => setShowCloudMore(true)} aria-haspopup="dialog"><MoreHorizontal size={18} /><span>More</span></button>
       </nav>
+
+      {showCloudMore && (
+        <Modal labelledBy="cloud-more-title" onClose={() => setShowCloudMore(false)} className="action-dialog mobile-more-dialog">
+          <div className="dialog-title-row"><h2 id="cloud-more-title">More</h2><button type="button" className="dialog-close" onClick={() => setShowCloudMore(false)} aria-label="Close menu"><X size={18} /></button></div>
+          <div className="action-list">
+            {([
+              { label: 'Favorites', icon: Star, run: () => setCloudSection('favorites') },
+              { label: 'Trash', icon: Trash2, run: () => setCloudSection('trash') },
+              { label: 'Expiry', icon: CalendarClock, run: () => setCloudSection('expiry') },
+              { label: 'Versions', icon: CalendarClock, run: () => setCloudSection('versions') },
+              { label: 'Mini Admin Panel', icon: Shield, run: openAdminPanel },
+              { label: 'Change profile picture', icon: Pencil, run: () => cloudAvatarInputRef.current?.click() },
+              { label: 'Remove profile picture', icon: X, run: () => void removeCloudAvatarImage(), disabled: !cloudAvatarUrl },
+              { label: 'Lock cloud vault', icon: LockKeyhole, run: lockCloudVault },
+              { label: 'Refresh', icon: RefreshCw, run: () => void manualRefresh(), disabled: busy || refreshing },
+              { label: 'Sign out', icon: LogOut, run: () => void signOut(), disabled: busy },
+            ]).map((action) => <button type="button" key={action.label} disabled={action.disabled} onClick={() => { setShowCloudMore(false); action.run() }}><action.icon size={17} /><span>{action.label}</span></button>)}
+          </div>
+        </Modal>
+      )}
 
       {showCloudAvatarEditor && cloudAvatarFile && (
         <AvatarEditor

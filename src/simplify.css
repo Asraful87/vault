@@ -34,3 +34,17 @@ body:not(.cv-more-open) .cloud-workspace nav [data-cv-extra]:not(.active) { disp
 /* Expiry date and reminder controls: the status label stays, editing is on demand */
 body:not(.cv-filters) .cloud-workspace .cloud-row:not(:hover, :focus-within) .cloud-row-copy > span:has(.cloud-expiry-date) { display:none !important; }
 @media (hover:none) { body:not(.cv-filters) .cloud-workspace .cloud-row-copy > span:has(.cloud-expiry-date) { display:none !important; } }
+
+/* Phone parity: five fixed tabs, no sideways scroll, 44px targets. */
+@media (max-width: 960px) {
+  .cloud-shell.cloud-workspace .cloud-mobile-nav { overflow-x:hidden; }
+  .cloud-shell.cloud-workspace .cloud-mobile-nav button { flex:1 1 0; min-width:0; min-height:52px; }
+  .cloud-shell.cloud-workspace .cloud-topbar-actions .ds-button { min-height:44px; }
+  .cloud-shell.cloud-workspace .cloud-topbar-button { min-width:44px; }
+  .mobile-more-dialog { max-height:88dvh; overflow-y:auto; padding-bottom:calc(20px + env(safe-area-inset-bottom)); }
+}
+@media (max-width: 560px) {
+  .cloud-shell.cloud-workspace .cloud-topbar { flex-wrap:wrap; height:auto; }
+  .cloud-shell.cloud-workspace .cloud-topbar .cloud-search { flex:1 0 100%; width:100%; max-width:none; }
+  .cloud-shell.cloud-workspace .cloud-topbar-actions { margin-left:auto; }
+}

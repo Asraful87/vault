@@ -36,13 +36,12 @@ function enhance() {
     }
     painters.get(button)?.()
   }
-  for (const nav of document.querySelectorAll('.cloud-workspace nav')) {
+  for (const nav of document.querySelectorAll('.cloud-workspace nav:not(.cloud-mobile-nav)')) {
     for (const item of nav.querySelectorAll<HTMLButtonElement>('button:not([data-cv-toggle])')) {
       if (EXTRA.has(item.textContent?.trim() ?? '')) item.dataset.cvExtra = ''
     }
     if (nav.querySelector('[data-cv-extra]') && !nav.querySelector('[data-cv-toggle="more"]')) {
-      const base = nav.classList.contains('cloud-mobile-nav') ? 'cv-more' : 'cloud-nav-item cv-more'
-      nav.append(toggleButton('more', base, 'cv-more-open', () => 'More').button)
+      nav.append(toggleButton('more', 'cloud-nav-item cv-more', 'cv-more-open', () => 'More').button)
     }
   }
 }

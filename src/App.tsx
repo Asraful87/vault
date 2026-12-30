@@ -16,6 +16,7 @@ import {
   FolderOpen,
   FolderPlus,
   HardDrive,
+  Settings,
   Info,
   KeyRound,
   LayoutDashboard,
@@ -221,6 +222,7 @@ const navItems = [
 const secondaryNavItems = [
   { name: 'Trash' as Section, icon: Trash2 },
   { name: 'Storage' as Section, icon: HardDrive },
+  { name: 'Settings' as Section, icon: Settings },
 ]
 
 const AdminLocalSettings = () => <App settingsOnly />
@@ -2347,6 +2349,7 @@ setActiveFolderId(null)
           input.dispatchEvent(new Event('change', { bubbles: true }))
         }}>
         {dragging && <div className="drop-overlay"><Upload size={28} /><strong>Drop files to encrypt and upload</strong></div>}
+        <input ref={avatarInputRef} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(event) => void handleAvatarSelected(event)} />
         <header className="topbar">
           <div className="mobile-brand"><img className="vault-mark brand-logo" src="/logo-neon.png" alt="" width={40} height={40} /><strong>Ashraful Vault</strong></div>
           <label className="search">
@@ -2481,7 +2484,6 @@ setActiveFolderId(null)
             {activeSection !== 'Trash' && <button className="button-secondary new-folder-button" onClick={() => setShowCreateFolder(true)}><FolderPlus size={16} /><span>New folder</span></button>}
             {activeSection !== 'Trash' && activeSection !== 'Folders' && <button className="button-primary upload-button" onClick={openFilePicker} disabled={saving}><Upload size={16} /><span>{saving ? 'Encryptingâ€¦' : 'Upload files'}</span></button>}
             <input ref={fileInputRef} type="file" multiple hidden onChange={handleFiles} />
-            <input ref={avatarInputRef} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(event) => void handleAvatarSelected(event)} />
           </div>
         </div>
         {activeSection === 'All Files' && <nav className="breadcrumbs" aria-label="Folder path">
@@ -2839,7 +2841,15 @@ setActiveFolderId(null)
         <Modal labelledBy="mobile-more-title" onClose={() => setShowMobileMore(false)} className="action-dialog mobile-more-dialog">
           <div className="dialog-title-row"><h2 id="mobile-more-title">More sections</h2><button className="dialog-close" onClick={() => setShowMobileMore(false)} aria-label="Close navigation"><X size={18} /></button></div>
           <div className="action-list">
-            {[navItems[2], navItems[4], secondaryNavItems[0], secondaryNavItems[1], secondaryNavItems[2]].map((item) => <button key={item.name} onClick={() => navigate(item.name)}><item.icon size={17} /><span>{item.name}</span></button>)}
+            {[navItems[2], navItems[4], ...secondaryNavItems].map((item) => <button key={item.name} onClick={() => { setShowMobileMore(false); navigate(item.name) }}><item.icon size={17} /><span>{item.name}</span></button>)}
+            {([
+              { label: 'Cloud vault', icon: Cloud, run: () => openCloudVault() },
+              { label: 'Login as guest', icon: Eye, run: () => goTo('/guest') },
+              { label: 'Admin', icon: Shield, run: () => goTo('/admin') },
+              { label: 'Change profile picture', icon: Pencil, run: () => avatarInputRef.current?.click() },
+              { label: 'Remove profile picture', icon: X, run: () => void removeAvatar(), disabled: !avatarUrl },
+              { label: 'Lock vault', icon: LockKeyhole, run: () => lockVault() },
+            ]).map((action) => <button key={action.label} disabled={action.disabled} onClick={() => { setShowMobileMore(false); action.run() }}><action.icon size={17} /><span>{action.label}</span></button>)}
           </div>
         </Modal>
       )}
