@@ -1,19 +1,18 @@
 ADMIN_STATUS
 
-Applied: yes (vault-admin-preview-v3: Mini Admin Panel, Back to Cloud, session reuse, mobile CSS)
+Applied: yes (vault-mobile-parity: mobile PC-parity fix, 346 tests pass, lint 0 errors)
 Lint: 0 errors (OCR warnings only)
-Tests: 345/345 pass, 0 fail (incl. routing.test.ts vaultHoldsAdmin + admin.test.ts)
-Build: production build passed
+Tests: 346/346 pass, 0 fail (incl. mobileUi.test.ts)
+Build: preview build passed
 Preview deployed: YES, https://preview.vault-cg6.pages.dev
-Preview verification: / 200, /guest 200, /admin 200, /send 200, /guest/ 200, /admin/ 200
-Production deployed: YES, https://asrf.me/
-Production deployment ID: f5c6f6d3 (rollback ID)
-Production branch: main, Source commit: e12a6b9
+Preview verification: / 200, /guest 200, /admin 200, /send 200
+Production deployed: NO (preview only, no production deploy)
+Production deployment ID: f5c6f6d3 (rollback ID, still current on prod)
+Production branch: main, Source commit: e12a6b9 (unchanged on prod)
 Production owner: asraful.pathway@gmail.com
-Production verification: / 200, /guest 200, /admin 200, /send 200 (all direct routes, no hash workaround)
-Changes: AdminPage 'Vault' → 'Back to Cloud' primary button; CloudVault adminOpen state + heldRef + openAdminPanel/backToCloud + vaultHoldsAdmin; 'Mini Admin Panel' button between search and Refresh when cloudSection==='admin'; mobile CSS for has-admin-link; AdminPage onExit required; routing.ts setVaultHoldsAdmin/vaultHoldsAdmin; main.tsx sync only sets admin if !vaultHoldsAdmin(); admin.test.ts +1 (adminOpen), routing.test.ts +1 (vaultHoldsAdmin)
+Changes (preview only): Mobile parity fix per README.md — App.tsx (Settings nav, More modal items, Cloud/Guest/Admin buttons), CloudVault.tsx (5-item bottom nav, More sheet), AdminPage.tsx (Back to Cloud + Local vault), admin.css + simplify.css + simplify.ts (mobile overflow/tap targets), mobileUi.test.ts updated
 No secrets committed. Delete logic untouched.
-Commit: e12a6b9
+Commit: 81103ae
 Pushed: yes, feature/premium-vault-redesign
 
 Keepalive worker:
