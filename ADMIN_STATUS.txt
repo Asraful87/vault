@@ -1,18 +1,19 @@
 ADMIN_STATUS
 
-Applied: yes (vault-mobile-parity: mobile PC-parity fix, 346 tests pass, lint 0 errors)
+Applied: yes (vault-mobile-parity: mobile PC-parity fix deployed to production)
 Lint: 0 errors (OCR warnings only)
 Tests: 346/346 pass, 0 fail (incl. mobileUi.test.ts)
-Build: preview build passed
-Preview deployed: YES, https://preview.vault-cg6.pages.dev
+Build: production build passed
+Preview deployed: YES, https://preview.vault-cg6.pages.dev (ac2831dc)
 Preview verification: / 200, /guest 200, /admin 200, /send 200
-Production deployed: NO (preview only, no production deploy)
-Production deployment ID: f5c6f6d3 (rollback ID, still current on prod)
-Production branch: main, Source commit: e12a6b9 (unchanged on prod)
+Production deployed: YES, https://asrf.me/
+Production deployment ID: 865cedfa (rollback ID)
+Production branch: feature/premium-vault-redesign, Source commit: c10b2c2
 Production owner: asraful.pathway@gmail.com
-Changes (preview only): Mobile parity fix per README.md — App.tsx (Settings nav, More modal items, Cloud/Guest/Admin buttons), CloudVault.tsx (5-item bottom nav, More sheet), AdminPage.tsx (Back to Cloud + Local vault), admin.css + simplify.css + simplify.ts (mobile overflow/tap targets), mobileUi.test.ts updated
+Production verification: / 200, /guest 200, /admin 200, /send 200
+Changes: Mobile parity fix per README.md — App.tsx (Settings nav, More modal items, Cloud/Guest/Admin buttons), CloudVault.tsx (5-item bottom nav, More sheet), AdminPage.tsx (Back to Cloud + Local vault), admin.css + simplify.css + simplify.ts (mobile overflow/tap targets), mobileUi.test.ts updated. Delete logic untouched.
 No secrets committed. Delete logic untouched.
-Commit: 81103ae
+Commit: c10b2c2
 Pushed: yes, feature/premium-vault-redesign
 
 Keepalive worker:
