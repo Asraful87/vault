@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { Gauge, LockKeyhole, LogOut, ScanSearch, ShieldCheck, Users } from 'lucide-react'
+import { ArrowLeft, Gauge, LockKeyhole, LogOut, ScanSearch, ShieldCheck, Users } from 'lucide-react'
 import { cloudJson } from '../lib/cloudApi'
 import { clientSummary, expiryAlerts, timeline, type AdminFile, type Upload } from '../lib/admin'
 import { formatBytes } from '../lib/format'
@@ -14,9 +14,9 @@ const NAV = [
 const VAULT_REFERENCE = 10 * 1024 ** 3 // R2 free storage allowance, not an enforced limit
 const GUEST_LIMIT = 2 * 1024 ** 3 // enforced by guest_reserve
 
-interface Props { token: string; files: AdminFile[]; guest: (view: 'upload' | 'inbox') => ReactNode; security: { session: ReactNode; backup: ReactNode; local: ReactNode }; duplicates: ReactNode; messages: ReactNode; onLock: () => void; onSignOut: () => void }
+interface Props { token: string; files: AdminFile[]; guest: (view: 'upload' | 'inbox') => ReactNode; security: { session: ReactNode; backup: ReactNode; local: ReactNode }; duplicates: ReactNode; messages: ReactNode; onLock: () => void; onSignOut: () => void; onExit: () => void }
 
-export function AdminPage({ token, files, guest, security, duplicates, messages, onLock, onSignOut }: Props) {
+export function AdminPage({ token, files, guest, security, duplicates, messages, onLock, onSignOut, onExit }: Props) {
   const [at, setAt] = useState({ cat: 0, sub: 0 })
   const category = NAV[at.cat]
   const view: string = category.subs[at.sub]
@@ -70,6 +70,7 @@ export function AdminPage({ token, files, guest, security, duplicates, messages,
     <main className="admin-page">
       <header className="admin-header">
         <h1>Mili Admin Panel</h1>
+        <button type="button" className="ds-button ds-button--primary" onClick={onExit}><ArrowLeft size={16} />Back to Cloud</button>
         <button type="button" className="ds-button ds-button--secondary" onClick={onLock}><LockKeyhole size={16} />Lock</button>
         <button type="button" className="ds-button ds-button--secondary" onClick={onSignOut}><LogOut size={16} />Sign out</button>
       </header>

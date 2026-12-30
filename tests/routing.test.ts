@@ -1,8 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { cleanUrlFor } from '../src/lib/routing.ts'
+import { cleanUrlFor, isAdminRoute, isGuestRoute, setVaultHoldsAdmin, vaultHoldsAdmin } from '../src/lib/routing.ts'
 import { alreadyImported } from '../src/lib/guestImport.ts'
-import { isAdminRoute, isGuestRoute } from '../src/lib/routing.ts'
 
 function loc(pathname: string, hash = '') {
   return { pathname, hash, search: '', href: '' }
@@ -58,4 +57,11 @@ test('only a completed upload counts as already imported', () => {
   const entry = (status: string) => [{ record: { status }, metadata: { migrationSourceId: 'guest:1' } }]
   assert.equal(alreadyImported(entry('complete'), 'guest:1'), true)
   assert.equal(alreadyImported(entry('uploading'), 'guest:1'), false)
+})
+
+test('the unlocked-vault hold is off until a vault sets it', () => {
+  assert.equal(vaultHoldsAdmin(), false)
+  setVaultHoldsAdmin(true)
+  assert.equal(vaultHoldsAdmin(), true)
+  setVaultHoldsAdmin(false)
 })

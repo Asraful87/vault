@@ -124,3 +124,16 @@ body:has(.admin-page) { margin: 0; background: #faf6ef; }
 .cred-form [data-ok="false"] { color: #a32b1d; }
 .cred-form button { min-height: 44px; }
 .admin-page .cred-form input.ds-input { background: var(--card); color: var(--ink); border: 1px solid var(--line); }
+
+/* Phones: search takes its own row so the Admin button sits between it and Refresh. */
+@media (max-width: 700px) {
+  .cloud-shell.cloud-workspace .cloud-topbar.has-admin-link { flex-wrap: wrap; height: auto; }
+  .cloud-shell.cloud-workspace .cloud-topbar.has-admin-link .cloud-search { order: -1; flex: 1 0 100%; width: 100%; max-width: none; }
+}
+
+/* Phones: title on its own row so the three header buttons never squeeze it. */
+@media (max-width: 700px) {
+  .admin-page .admin-header { flex-wrap: wrap; }
+  .admin-page .admin-header h1 { flex-basis: 100%; }
+  .admin-page .admin-header button:first-of-type { margin-right: auto; }
+}

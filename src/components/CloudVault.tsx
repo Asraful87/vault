@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ComponentType, type FormEvent } from 'react'
 import { AdminPage } from './AdminPage'
 import { alreadyImported } from '../lib/guestImport.ts'
-import { navigate } from '../lib/routing.ts'
+import { isAdminRoute, navigate, setVaultHoldsAdmin } from '../lib/routing.ts'
 import { CredentialForm } from './CredentialForm'
 import { changeCloudCredential, cloudLockout, type ChangeResult } from '../lib/credentials'
 import { createClient, type Session, type SupabaseClient } from '@supabase/supabase-js'
@@ -322,6 +322,8 @@ const [authStorage] = useState(() => createCloudAuthController())
   const [config, setConfig] = useState<CloudKeyConfig | null>(null)
   const [items, setItems] = useState<DecryptedItem[]>([])
   const autoUnlockRef = useRef(false)
+  const [adminOpen, setAdminOpen] = useState(admin)
+  const heldRef = useRef(false)
   const wasUnlockedRef = useRef(false)
   const failuresRef = useRef(0)
   const [cloudAvatarUrl, setCloudAvatarUrl] = useState<string | null>(null)
@@ -781,6 +783,37 @@ authStorage.clear()
       document.removeEventListener('keydown', onKeyDown)
     }
   }, [cloudActionId])
+
+  // One instance shows both Cloud Vault and /admin, so the key never leaves this component's memory.
+  useEffect(() => {
+    const sync = () => setAdminOpen(isAdminRoute(window.location))
+    window.addEventListener('popstate', sync)
+    return () => window.removeEventListener('popstate', sync)
+  }, [])
+
+  useEffect(() => {
+    if (!cloudKey) return
+    heldRef.current = true
+    setVaultHoldsAdmin(true)
+    return () => setVaultHoldsAdmin(false)
+  }, [cloudKey])
+
+  // Locked or signed out while on /admin: hand over to the password-protected Admin login.
+  useEffect(() => {
+    if (cloudKey || !heldRef.current) return
+    heldRef.current = false
+    if (isAdminRoute(window.location)) window.dispatchEvent(new PopStateEvent('popstate'))
+  }, [cloudKey])
+
+  function openAdminPanel() {
+    window.history.pushState(null, '', '/admin')
+    setAdminOpen(true)
+  }
+
+  function backToCloud() {
+    window.history.pushState(null, '', '/')
+    setAdminOpen(false)
+  }
 
   // Any lock (button, idle, hidden tab) also ends the session in this browser.
   useEffect(() => {
@@ -3077,7 +3110,7 @@ authStorage.clear()
         <section className="cloud-card" aria-labelledby="cloud-auth-title">
           {!admin && <button className="cloud-back" onClick={onBack}><ArrowLeft size={16} /> Local vault</button>}
           <img className="cloud-mark brand-logo" src="/logo-neon.png" alt="" width={40} height={40} />
-          <h1 id="cloud-auth-title">{admin ? 'Mili Admin Panel' : session ? 'Unlock cloud vault' : 'Sign in to cloud vault'}</h1>
+          <h1 id="cloud-auth-title">{adminOpen ? 'Mili Admin Panel' : session ? 'Unlock cloud vault' : 'Sign in to cloud vault'}</h1>
           <p>{session ? 'Unlock the encryption key on this device. Your cloud password is not sent to the vault API.' : 'Private single-owner account. Public registration is not available here.'}</p>
           {error && <div className="cloud-error" role="alert">{error}</div>}
           {notice && <div className="cloud-notice" role="status" style={{ whiteSpace: 'pre-line' }}>{notice}</div>}
@@ -3147,7 +3180,7 @@ authStorage.clear()
               <textarea id="recovery-credential" value={recoveryCredential} onChange={(event) => setRecoveryCredential(event.target.value)} rows={3} required autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore />
             </>}
             <button className="cloud-primary" type="submit" disabled={busy || (!session && !ownerEmail)}>
-              <LockKeyhole size={16} />{busy ? 'Working…' : admin && !passwordResetSession && !recoveryMode ? 'Sign in to Admin' : passwordResetSession ? 'Set new account password' : session ? recoveryMode ? 'Recover encryption key' : 'Unlock cloud vault' : 'Sign in'}
+              <LockKeyhole size={16} />{busy ? 'Working…' : adminOpen && !passwordResetSession && !recoveryMode ? 'Sign in to Admin' : passwordResetSession ? 'Set new account password' : session ? recoveryMode ? 'Recover encryption key' : 'Unlock cloud vault' : 'Sign in'}
             </button>
           </form>
           <p className="cloud-no-store-note">Your browser may offer to save this password. Ashraful Vault never stores it in this browser. The session stays in memory, or in sessionStorage only if you opted in above, and clears on lock, sign-out, or tab close.</p>
@@ -3156,18 +3189,19 @@ authStorage.clear()
             {recoveryMode ? 'Use account password instead' : 'Recover key with recovery credential'}
           </button>}
           {session && <button className="cloud-text-button" type="button" onClick={() => void signOut()} disabled={busy}>Sign out</button>}
-          {!session && !admin && <button type="button" className="ds-button ds-button--secondary" onClick={() => { navigate('/guest') }}>Login as guest</button>}
-          {!session && !admin && <button type="button" className="ds-button ds-button--secondary" onClick={() => { navigate('/admin') }}>Admin</button>}
+          {!session && !adminOpen && <button type="button" className="ds-button ds-button--secondary" onClick={() => { navigate('/guest') }}>Login as guest</button>}
+          {!session && !adminOpen && <button type="button" className="ds-button ds-button--secondary" onClick={() => { navigate('/admin') }}>Admin</button>}
         </section>
       </main>
     )
   }
 
-  if (admin) {
+  if (adminOpen) {
     const toast = (message: string, bad?: boolean) => bad ? setError(message) : setNotice(message)
     return <AdminPage
       token={session.access_token}
       onLock={lockCloudVault}
+      onExit={backToCloud}
       onSignOut={() => void signOut()}
       files={items.filter((item) => !isSavedSearchMetadata(item.metadata)).map((item) => ({
         id: item.record.id, name: item.metadata.name, folder: !isFileMetadata(item.metadata),
@@ -3392,7 +3426,7 @@ authStorage.clear()
       </aside>
 
       <section className="cloud-main">
-        <header className="cloud-topbar">
+        <header className={`cloud-topbar${cloudSection === 'admin' ? ' has-admin-link' : ''}`}>
           <div className="cloud-mobile-brand"><img className="cloud-mark brand-logo" src="/logo-neon.png" alt="" width={40} height={40} /><strong>Cloud vault</strong></div>
           <label className="search cloud-search">
             <Search size={17} aria-hidden="true" />
@@ -3421,6 +3455,7 @@ authStorage.clear()
             {searchQuery && <button type="button" className="search-clear" onClick={clearCloudQuery} aria-label="Clear search" disabled={!cloudSearchEligible}><X size={15} /></button>}
           </label>
           <div className="cloud-topbar-actions">
+            {cloudSection === 'admin' && <button type="button" className="ds-button ds-button--secondary" onClick={openAdminPanel}><Shield size={16} />Mini Admin Panel</button>}
             {cloudSection === 'dashboard' && (
                 <button type="button" className="cv-dash-avatar" onClick={() => cloudAvatarInputRef.current?.click()} aria-label="Change profile picture">
                   <Avatar name="Ashraful" objectUrl={cloudAvatarUrl} size={32} />

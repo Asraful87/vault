@@ -8,7 +8,7 @@ import './preview.css'
 import './styles/shell.css'
 import { GuestPortal } from './components/GuestPortal'
 import { CloudVault } from './components/CloudVault'
-import { cleanUrl, isAdminRoute, isGuestRoute, navigate } from './lib/routing.ts'
+import { cleanUrl, isAdminRoute, isGuestRoute, navigate, setVaultHoldsAdmin, vaultHoldsAdmin } from './lib/routing.ts'
 
 const LocalSettings = () => <App settingsOnly />
 
@@ -19,7 +19,7 @@ function Root() {
   const [guest, setGuest] = useState(isGuestRoute(location))
   const [admin, setAdmin] = useState(isAdminRoute(location))
   useEffect(() => {
-    const sync = () => { cleanUrl(); setGuest(isGuestRoute(location)); setAdmin(isAdminRoute(location)) }
+    const sync = () => { cleanUrl(); setGuest(isGuestRoute(location)); if (!vaultHoldsAdmin()) setAdmin(isAdminRoute(location)) }
     addEventListener('hashchange', sync)
     addEventListener('popstate', sync)
     return () => {
@@ -28,7 +28,7 @@ function Root() {
     }
   }, [])
   if (guest) return <GuestPortal onExit={() => navigate('/')} />
-  if (admin) return <CloudVault admin localSettings={LocalSettings} onBack={() => navigate('/')} />
+  if (admin) return <CloudVault admin localSettings={LocalSettings} onBack={() => { setVaultHoldsAdmin(false); navigate('/') }} />
   return <App />
 }
 

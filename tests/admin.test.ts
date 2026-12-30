@@ -20,6 +20,6 @@ test('vault Admin section is the import-only guest inbox', () => {
   const vault = source('CloudVault.tsx')
   assert.match(vault, /cloudSection === 'admin' && <GuestOwnerPanel view="inbox" importOnly/)
   assert.equal(vault.match(/<AdminPage/g)?.length, 1)
-  assert.match(vault, /if \(admin\) \{/)
+  assert.match(vault, /if \(adminOpen\) \{/)
 })
 test('guest PINs are masked', () => assert.doesNotMatch(source('GuestOwnerPanel.tsx'), /id=\{`guest-pin-\$\{index\}`\}[^>]*type="text"/))

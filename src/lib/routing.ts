@@ -29,3 +29,9 @@ export function navigate(path: string) {
   history.pushState(null, '', path)
   dispatchEvent(new PopStateEvent('popstate'))
 }
+
+// In-memory only: true while an unlocked Cloud Vault is mounted. It then switches between Vault and /admin itself,
+// so the router must not remount it. A reload or new tab starts false.
+let holds = false
+export function setVaultHoldsAdmin(value: boolean) { holds = value }
+export function vaultHoldsAdmin() { return holds }
