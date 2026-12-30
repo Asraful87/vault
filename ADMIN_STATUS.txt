@@ -3,14 +3,15 @@ ADMIN_STATUS
 Applied: yes (vault-admin-preview-v3: Mini Admin Panel, Back to Cloud, session reuse, mobile CSS)
 Lint: 0 errors (OCR warnings only)
 Tests: 345/345 pass, 0 fail (incl. routing.test.ts vaultHoldsAdmin + admin.test.ts)
-Build: preview build passed
+Build: production build passed
 Preview deployed: YES, https://preview.vault-cg6.pages.dev
 Preview verification: / 200, /guest 200, /admin 200, /send 200, /guest/ 200, /admin/ 200
-Production deployed: NO (not deployed to production this round)
-Production deployment ID: ad30fab8 (rollback ID, still current on prod)
-Production branch: main, Source commit: 0ab9616 (unchanged on prod)
+Production deployed: YES, https://asrf.me/
+Production deployment ID: f5c6f6d3 (rollback ID)
+Production branch: main, Source commit: e12a6b9
 Production owner: asraful.pathway@gmail.com
-Changes (preview only): AdminPage 'Vault' → 'Back to Cloud' primary button; CloudVault adminOpen state + heldRef + openAdminPanel/backToCloud + vaultHoldsAdmin; 'Mini Admin Panel' button between search and Refresh when cloudSection==='admin'; mobile CSS for has-admin-link; AdminPage onExit required; routing.ts setVaultHoldsAdmin/vaultHoldsAdmin; main.tsx sync only sets admin if !vaultHoldsAdmin(); admin.test.ts +1 (adminOpen), routing.test.ts +1 (vaultHoldsAdmin)
+Production verification: / 200, /guest 200, /admin 200, /send 200 (all direct routes, no hash workaround)
+Changes: AdminPage 'Vault' → 'Back to Cloud' primary button; CloudVault adminOpen state + heldRef + openAdminPanel/backToCloud + vaultHoldsAdmin; 'Mini Admin Panel' button between search and Refresh when cloudSection==='admin'; mobile CSS for has-admin-link; AdminPage onExit required; routing.ts setVaultHoldsAdmin/vaultHoldsAdmin; main.tsx sync only sets admin if !vaultHoldsAdmin(); admin.test.ts +1 (adminOpen), routing.test.ts +1 (vaultHoldsAdmin)
 No secrets committed. Delete logic untouched.
 Commit: e12a6b9
 Pushed: yes, feature/premium-vault-redesign
