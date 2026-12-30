@@ -14,9 +14,9 @@ const NAV = [
 const VAULT_REFERENCE = 10 * 1024 ** 3 // R2 free storage allowance, not an enforced limit
 const GUEST_LIMIT = 2 * 1024 ** 3 // enforced by guest_reserve
 
-interface Props { token: string; files: AdminFile[]; guest: (view: 'upload' | 'inbox') => ReactNode; security: { session: ReactNode; backup: ReactNode; local: ReactNode }; duplicates: ReactNode; messages: ReactNode; onLock: () => void; onSignOut: () => void; onExit?: () => void }
+interface Props { token: string; files: AdminFile[]; guest: (view: 'upload' | 'inbox') => ReactNode; security: { session: ReactNode; backup: ReactNode; local: ReactNode }; duplicates: ReactNode; messages: ReactNode; onLock: () => void; onSignOut: () => void }
 
-export function AdminPage({ token, files, guest, security, duplicates, messages, onLock, onSignOut, onExit }: Props) {
+export function AdminPage({ token, files, guest, security, duplicates, messages, onLock, onSignOut }: Props) {
   const [at, setAt] = useState({ cat: 0, sub: 0 })
   const category = NAV[at.cat]
   const view: string = category.subs[at.sub]
@@ -70,7 +70,6 @@ export function AdminPage({ token, files, guest, security, duplicates, messages,
     <main className="admin-page">
       <header className="admin-header">
         <h1>Mili Admin Panel</h1>
-        {onExit && <button type="button" className="ds-button ds-button--secondary" onClick={onExit}>Vault</button>}
         <button type="button" className="ds-button ds-button--secondary" onClick={onLock}><LockKeyhole size={16} />Lock</button>
         <button type="button" className="ds-button ds-button--secondary" onClick={onSignOut}><LogOut size={16} />Sign out</button>
       </header>

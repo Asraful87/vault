@@ -5,7 +5,7 @@ import { newPin } from '../lib/admin'
 export interface GuestInboxItem { id: string; guest_name: string; file_name: string; bytes: number; created_at: string }
 const G = '../guest/owner'
 
-export function GuestOwnerPanel({ token, onImport, onToast, view }: { view: 'upload' | 'inbox'; token: string; onToast: (message: string, bad?: boolean) => void; onImport: (file: File, item: GuestInboxItem) => Promise<void> }) {
+export function GuestOwnerPanel({ token, onImport, onToast, view, importOnly = false }: { importOnly?: boolean; view: 'upload' | 'inbox'; token: string; onToast: (message: string, bad?: boolean) => void; onImport: (file: File, item: GuestInboxItem) => Promise<void> }) {
   const [settings, setSettings] = useState({ enabled: false, hasPassword: false, nextPassword: null as number | null, pins: [] as string[] })
   const [inbox, setInbox] = useState<GuestInboxItem[]>([])
   const [passwords, setPasswords] = useState(['', '', '', '', ''])
@@ -55,7 +55,7 @@ export function GuestOwnerPanel({ token, onImport, onToast, view }: { view: 'upl
       {passwords.map((value, index) => (
         <div key={index} className={settings.nextPassword === index + 1 ? 'admin-pin next' : 'admin-pin'}>
           <label htmlFor={`guest-pin-${index}`}>PIN {index + 1}{settings.nextPassword === index + 1 ? ' (next)' : ''}</label>
-          <input id={`guest-pin-${index}`} className="ds-input" type="text" autoComplete="off" placeholder="4+ characters" value={value} onChange={(e) => setPasswords((current) => current.map((item, i) => i === index ? e.target.value : item))} />
+          <input id={`guest-pin-${index}`} className="ds-input" type="password" autoComplete="off" data-lpignore="true" data-1p-ignore data-bwignore placeholder="4+ characters" value={value} onChange={(e) => setPasswords((current) => current.map((item, i) => i === index ? e.target.value : item))} />
           <button type="button" className="ds-button ds-button--secondary" disabled={!value} onClick={() => void run(() => navigator.clipboard.writeText(value), `PIN ${index + 1} copied`)}>Copy</button>
           <button type="button" className="ds-button ds-button--secondary" onClick={() => setPasswords((current) => current.map((item, i) => i === index ? newPin() : item))}>Regenerate</button>
         </div>
@@ -69,7 +69,7 @@ export function GuestOwnerPanel({ token, onImport, onToast, view }: { view: 'upl
       {view === 'inbox' && <>
       <div className="cloud-panel-actions">
         <button type="button" className="ds-button ds-button--secondary" disabled={busy} onClick={() => void run(load, '')}>Refresh inbox</button>
-        {inbox.length > 0 && <button type="button" className="ds-button ds-button--primary" disabled={busy} onClick={() => void run(async () => {
+        {!importOnly && inbox.length > 0 && <button type="button" className="ds-button ds-button--primary" disabled={busy} onClick={() => void run(async () => {
           for (const item of inbox) await importOne(item)
         }, `Imported ${inbox.length} file(s)`)}>Import all ({inbox.length})</button>}
       </div>
@@ -92,7 +92,7 @@ export function GuestOwnerPanel({ token, onImport, onToast, view }: { view: 'upl
                 <li key={item.id}>
                   <div><strong>{item.file_name}</strong><small>{(item.bytes / 1048576).toFixed(1)} MB · {new Date(item.created_at).toLocaleString()}</small></div>
                   <button type="button" className="ds-button ds-button--secondary" disabled={busy} onClick={() => void run(() => importOne(item), 'File imported and encrypted')}>Import</button>
-                  <button type="button" className="ds-button ds-button--danger" disabled={busy} onClick={() => confirmId === item.id ? void run(() => cloudJson(`${G}/files/${item.id}`, token, { method: 'DELETE' }), 'Guest file removed') : setConfirmId(item.id)}>{confirmId === item.id ? 'Tap again' : 'Remove'}</button>
+                  {!importOnly && <button type="button" className="ds-button ds-button--danger" disabled={busy} onClick={() => confirmId === item.id ? void run(() => cloudJson(`${G}/files/${item.id}`, token, { method: 'DELETE' }), 'Guest file removed') : setConfirmId(item.id)}>{confirmId === item.id ? 'Tap again' : 'Remove'}</button>}
                 </li>
               ))}
             </ul>

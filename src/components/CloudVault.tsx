@@ -334,7 +334,7 @@ const [authStorage] = useState(() => createCloudAuthController())
   const cloudAvatarStoreRef = useRef<CloudAvatarStore | null>(null)
   const cloudAvatarInputRef = useRef<HTMLInputElement>(null)
   const cloudUploadInputRef = useRef<HTMLInputElement>(null)
-  const [cloudSection, setCloudSection] = useState<'dashboard' | 'files' | 'security' | 'backup' | 'import' | 'favorites' | 'trash' | 'duplicates' | 'expiry' | 'versions' | 'admin'>(window.location.pathname === '/admin' ? 'admin' : 'dashboard')
+  const [cloudSection, setCloudSection] = useState<'dashboard' | 'files' | 'security' | 'backup' | 'import' | 'favorites' | 'trash' | 'duplicates' | 'expiry' | 'versions' | 'admin'>('dashboard')
   const [cloudActionId, setCloudActionId] = useState<string | null>(null)
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null)
   const [folderName, setFolderName] = useState('')
@@ -3163,12 +3163,11 @@ authStorage.clear()
     )
   }
 
-  if (admin || cloudSection === 'admin') {
+  if (admin) {
     const toast = (message: string, bad?: boolean) => bad ? setError(message) : setNotice(message)
     return <AdminPage
       token={session.access_token}
       onLock={lockCloudVault}
-      onExit={admin ? undefined : () => setCloudSection('dashboard')}
       onSignOut={() => void signOut()}
       files={items.filter((item) => !isSavedSearchMetadata(item.metadata)).map((item) => ({
         id: item.record.id, name: item.metadata.name, folder: !isFileMetadata(item.metadata),
@@ -3867,6 +3866,7 @@ authStorage.clear()
           </>}
 
           {cloudSection === 'expiry' && <ExpiryCenter entries={items.map((item) => ({ id: item.record.id, name: item.metadata.name, expiryDate: item.metadata.expiryDate ?? null }))} onOpen={() => setCloudSection('expiry')} onSave={saveExpiry} />}
+          {cloudSection === 'admin' && <GuestOwnerPanel view="inbox" importOnly token={session.access_token} onToast={(message, bad) => bad ? setError(message) : setNotice(message)} onImport={importGuestFile} />}
           {cloudSection === 'versions' && <VersionCenter busy={busy} current={items.filter((item) => isFileMetadata(item.metadata) && item.record.status === 'complete')} previous={versions} onUpload={uploadVersion} onRestore={restoreVersion} onDelete={deleteVersions} onPreview={(item) => void openCloudPreview(item)} onDownload={(item) => void downloadFile(item)} />}
         </div>
       </section>
@@ -3884,6 +3884,7 @@ authStorage.clear()
             <item.icon size={18} /><span>{item.label}</span>
           </button>
         ))}
+        <button type="button" className={cloudSection === 'admin' ? 'active' : ''} onClick={() => setCloudSection('admin')} aria-current={cloudSection === 'admin' ? 'page' : undefined}><Shield size={18} /><span>Admin</span></button>
         <button type="button" onClick={onBack}><ArrowLeft size={18} /><span>Local</span></button>
       </nav>
 
